@@ -1,0 +1,10 @@
+<Project>
+  <PropertyGroup>
+    <AcayCutVersion>0.1.0</AcayCutVersion>
+    <Version>$(AcayCutVersion)</Version>
+    <AssemblyVersion>$(AcayCutVersion).0</AssemblyVersion>
+    <FileVersion>$(AcayCutVersion).0</FileVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>

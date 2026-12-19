@@ -1,0 +1,84 @@
+name: Desktop Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            rid: win-x64
+            asset: windows-x64
+          - runner: macos-15
+            rid: osx-arm64
+            asset: macos-arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Check tag and project version
+        shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content Directory.Build.props -Raw), '<AcayCutVersion>([^<]+)</AcayCutVersion>').Groups[1].Value
+          if ($env:GITHUB_REF_NAME -ne "v$version") { throw "Tag must be v$version" }
+      - name: Publish application
+        shell: pwsh
+        run: dotnet publish src/AcayCut/AcayCut.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PublishSingleFile=false -o artifacts/app
+      - name: Bundle FFmpeg on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/Bundle-FFmpeg-Windows.ps1 -Destination artifacts/app/tools
+      - name: Bundle FFmpeg on macOS
+        if: runner.os == 'macOS'
+        run: ./scripts/bundle-ffmpeg-macos.sh artifacts/app/tools
+      - name: Package Windows portable app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path artifacts/app/* -DestinationPath "artifacts/AcayCut-${{ github.ref_name }}-${{ matrix.asset }}.zip"
+      - name: Package macOS app and DMG
+        if: runner.os == 'macOS'
+        run: |
+          APP="artifacts/AcayCut.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          ditto artifacts/app "$APP/Contents/MacOS"
+          cp THIRD-PARTY-NOTICES.md "$APP/Contents/Resources/"
+          cat > "$APP/Contents/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict><key>CFBundleExecutable</key><string>AcayCut</string><key>CFBundleIdentifier</key><string>dev.acaycut.app</string><key>CFBundleName</key><string>AcayCut</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>0.1.0</string><key>LSMinimumSystemVersion</key><string>15.0</string></dict></plist>
+          PLIST
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${GITHUB_REF_NAME#v}" "$APP/Contents/Info.plist"
+          codesign --force --deep --sign - "$APP"
+          hdiutil create -volname "AcayCut ${GITHUB_REF_NAME}" -srcfolder "$APP" -format UDZO "artifacts/AcayCut-${GITHUB_REF_NAME}-${{ matrix.asset }}.dmg"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "artifacts/AcayCut-${GITHUB_REF_NAME}-${{ matrix.asset }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AcayCut-${{ matrix.asset }}
+          path: artifacts/AcayCut-${{ github.ref_name }}-${{ matrix.asset }}.*
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" \
+            --title "AcayCut $TAG" \
+            --notes "Windows x64 and macOS Apple Silicon packages. The matching FFmpeg 9.0.2 GPL source and binary notices are available at https://github.com/mcxen/AvaMedia/releases/tag/media-v1.1.101. AcayCut is licensed under AGPL-3.0-or-later."

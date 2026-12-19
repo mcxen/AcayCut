@@ -1,0 +1,58 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="AcayCut.MainWindow"
+        Title="AcayCut" Width="940" Height="690" MinWidth="760" MinHeight="560">
+  <Grid RowDefinitions="Auto,*,Auto" Margin="22" RowSpacing="18">
+    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+      <StackPanel Spacing="4">
+        <TextBlock Text="AcayCut" FontSize="25" FontWeight="SemiBold" />
+        <TextBlock Text="快速剪切 · 画面裁剪 · 分段保存" Foreground="Gray" />
+      </StackPanel>
+      <Button Grid.Column="1" Content="打开视频" Click="OpenVideoClick" VerticalAlignment="Center" MinWidth="112" />
+    </Grid>
+
+    <Grid Grid.Row="1" ColumnDefinitions="1.3*,*" ColumnSpacing="18">
+      <Border Background="#101114" CornerRadius="12" Padding="8">
+        <Grid>
+          <Image x:Name="PreviewImage" Stretch="Uniform" />
+          <TextBlock x:Name="PreviewPlaceholder" Text="选择一个视频开始编辑" Foreground="#B8BAC2"
+                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+          <Border VerticalAlignment="Bottom" HorizontalAlignment="Left" Background="#99000000"
+                  CornerRadius="6" Padding="8,4" Margin="8">
+            <TextBlock x:Name="MediaInfo" Foreground="White" FontSize="12" />
+          </Border>
+        </Grid>
+      </Border>
+
+      <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="14">
+          <TextBlock x:Name="FileName" Text="尚未选择视频" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+          <TextBlock Text="剪切区间（秒）" FontWeight="SemiBold" />
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+            <TextBox x:Name="StartSeconds" Watermark="开始，例如 0" />
+            <TextBox x:Name="EndSeconds" Grid.Column="1" Watermark="结束，例如 30" />
+          </Grid>
+          <TextBlock Text="画面裁剪（像素；留空则保留原画面）" FontWeight="SemiBold" />
+          <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="10" RowSpacing="8">
+            <TextBox x:Name="CropX" Watermark="X" />
+            <TextBox x:Name="CropY" Grid.Column="1" Watermark="Y" />
+            <TextBox x:Name="CropWidth" Grid.Row="1" Watermark="宽" />
+            <TextBox x:Name="CropHeight" Grid.Row="1" Grid.Column="1" Watermark="高" />
+          </Grid>
+          <TextBlock Text="分段保存" FontWeight="SemiBold" />
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+            <TextBox x:Name="SplitCount" Text="1" Watermark="段数" />
+            <Button Grid.Column="1" Content="输出位置…" Click="ChooseOutputClick" />
+          </Grid>
+          <TextBlock x:Name="OutputFolder" Text="默认保存到视频所在文件夹" Foreground="Gray" TextWrapping="Wrap" />
+          <Button x:Name="ExportButton" Content="导出视频" Click="ExportClick" HorizontalAlignment="Stretch" />
+          <ProgressBar x:Name="ExportProgress" Minimum="0" Maximum="100" Height="6" IsVisible="False" />
+        </StackPanel>
+      </ScrollViewer>
+    </Grid>
+
+    <Border Grid.Row="2" Padding="12,9" Background="{DynamicResource SystemControlBackgroundAltHighBrush}" CornerRadius="8">
+      <TextBlock x:Name="StatusText" Text="输出采用 H.264 视频编码；原视频不会被覆盖。" TextWrapping="Wrap" />
+    </Border>
+  </Grid>
+</Window>
