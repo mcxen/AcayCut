@@ -16,13 +16,27 @@ jobs:
       matrix:
         include:
           - os: windows-2022
-            rid: win-x64
+            goos: windows
+            goarch: amd64
+            ldflags: "-s -w -H=windowsgui"
+            out: artifacts/AcayCut.exe
           - os: macos-15
-            rid: osx-arm64
+            goos: darwin
+            goarch: arm64
+            ldflags: "-s -w"
+            out: artifacts/AcayCut
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-go@v5
         with:
-          dotnet-version: 10.0.x
-      - run: dotnet build src/AcayCut/AcayCut.csproj -c Release -r ${{ matrix.rid }}
+          go-version-file: go.mod
+      - name: Vet and build native GPU binary
+        shell: bash
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          mkdir -p artifacts
+          go vet -tags mygo_nowebview ./...
+          go build -tags mygo_nowebview -ldflags "${{ matrix.ldflags }}" -o "${{ matrix.out }}" .

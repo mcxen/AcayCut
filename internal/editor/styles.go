@@ -1,0 +1,260 @@
+package editor
+
+import (
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+var (
+	colorCanvasBg   = s.LightDark(s.Hex("#F5F6F8"), s.Hex("#14161A"))
+	colorHeaderBg   = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#1B1E24"))
+	colorCardBg     = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#1D2026"))
+	colorCardSubBg  = s.LightDark(s.Hex("#F2F4F7"), s.Hex("#262A33"))
+	colorSegTrackBg = s.LightDark(s.Hex("#EEF0F4"), s.Hex("#252932"))
+	colorSegPillBg  = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#343A46"))
+	colorStageBg    = s.Hex("#0B0D12")
+	colorStagePill  = s.RGBA(14, 17, 23, 0.72)
+	colorPlayhead   = s.Hex("#EF4444")
+	colorRowActive  = s.LightDark(s.Hex("#EEF5FF"), s.Hex("#1C2C45"))
+	colorSubtleText = s.Palette.TextMuted
+)
+
+var (
+	easeOutStrong = ui.CubicBezier(0.23, 1, 0.32, 1)
+
+	trPress = &ui.Transition{
+		Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: easeOutStrong},
+		Pose:      true,
+		Colors:    true,
+	}
+
+	trRow = &ui.Transition{
+		Animation: ui.Snappy,
+		Position:  true,
+		Colors:    true,
+		Opacity:   true,
+		Pose:      true,
+	}
+
+	trTooltip = &ui.Transition{
+		Animation: ui.Animation{Duration: 130 * time.Millisecond, Ease: easeOutStrong},
+		Opacity:   true,
+		Pose:      true,
+	}
+)
+
+var (
+	styleRoot = s.Of(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.Background(colorCanvasBg),
+	)
+
+	styleHeader = s.Of(
+		s.Width(s.Fill),
+		s.Height(56),
+		s.Padding(0, 16),
+		s.Gap(12),
+		s.Align(s.Center),
+		s.Background(colorHeaderBg),
+		s.BorderWidth(0, 0, 1, 0),
+		s.BorderColor(s.Palette.Border),
+	)
+
+	styleFooter = s.Of(
+		s.Width(s.Fill),
+		s.Padding(10, 16),
+		s.Gap(8),
+		s.Background(colorHeaderBg),
+		s.BorderWidth(1, 0, 0, 0),
+		s.BorderColor(s.Palette.Border),
+	)
+
+	styleWorkspace = s.Of(
+		s.Width(s.Fill),
+		s.Grow(1),
+		s.MinHeight(0),
+		s.Padding(12, 16),
+		s.Gap(14),
+		s.Align(s.Stretch),
+	)
+
+	styleCard = s.Of(
+		s.Width(s.Fill),
+		s.Padding(12),
+		s.Gap(8),
+		s.Radius(12),
+		s.Background(colorCardBg),
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border),
+	)
+
+	styleCardCompact = s.Of(
+		s.Width(s.Fill),
+		s.Padding(10, 12),
+		s.Gap(6),
+		s.Radius(12),
+		s.Background(colorCardBg),
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border),
+	)
+
+	styleSectionTitle = s.Of(
+		s.FontSize(12),
+		s.FontWeight(s.Semibold),
+		s.TextColor(colorSubtleText),
+	)
+
+	styleMutedSmall = s.Of(
+		s.FontSize(11),
+		s.TextColor(colorSubtleText),
+	)
+
+	styleStage = s.Of(
+		s.Width(s.Fill),
+		s.Grow(1),
+		s.MinHeight(240),
+		s.Radius(14),
+		s.Background(colorStageBg),
+		s.Overflow(s.Clip),
+	)
+
+	styleSegTrack = s.Of(
+		s.Padding(3),
+		s.Gap(2),
+		s.Radius(999),
+		s.Background(colorSegTrackBg),
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border),
+		s.Align(s.Center),
+	)
+
+	styleSegTab = s.Of(
+		s.Padding(5, 14),
+		s.Gap(6),
+		s.Radius(999),
+		s.Background(s.Transparent),
+		s.BorderWidth(0),
+		s.FontSize(13),
+		s.FontWeight(s.Medium),
+		s.TextColor(s.Palette.TextMuted),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.TextColor(s.Palette.Text)),
+		s.Pressed(s.Scale(0.97)),
+		ui.Animate(trPress),
+	)
+
+	styleSegTabActive = s.Of(
+		s.Background(colorSegPillBg),
+		s.TextColor(s.Palette.Text),
+		s.FontWeight(s.Semibold),
+		s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: s.RGBA(0, 0, 0, 0.08)}),
+	)
+
+	stylePillButton = s.Of(
+		s.Padding(5, 12),
+		s.Radius(999),
+		s.FontSize(12),
+		s.FontWeight(s.Medium),
+		s.Background(colorCardBg),
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border),
+		s.TextColor(s.Palette.Text),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		s.Pressed(s.Background(s.Palette.SurfacePressed), s.Scale(0.97)),
+		ui.Animate(trPress),
+	)
+
+	stylePillActive = s.Of(
+		s.Background(s.Palette.Accent),
+		s.BorderColor(s.Palette.Accent),
+		s.TextColor(s.Palette.AccentText),
+		s.Hover(s.Background(s.Palette.AccentHover), s.BorderColor(s.Palette.AccentHover)),
+		s.Pressed(s.Background(s.Palette.AccentPressed), s.Scale(0.97)),
+	)
+
+	styleIconBtn = s.Of(
+		s.Width(30),
+		s.Height(30),
+		s.Padding(0),
+		s.Radius(999),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(s.Transparent),
+		s.BorderWidth(0),
+		s.TextColor(s.Palette.Text),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		s.Pressed(s.Background(s.Palette.SurfacePressed), s.Scale(0.95)),
+		ui.Animate(trPress),
+	)
+
+	stylePlayBtn = s.Of(
+		s.Width(40),
+		s.Height(40),
+		s.Padding(0),
+		s.Radius(999),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(s.Palette.Accent),
+		s.BorderWidth(0),
+		s.TextColor(s.Palette.AccentText),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.Palette.AccentHover)),
+		s.Pressed(s.Background(s.Palette.AccentPressed), s.Scale(0.95)),
+		s.Shadow(s.BoxShadow{Y: 2, Blur: 6, Color: s.RGBA(0, 122, 255, 0.28)}),
+		ui.Animate(trPress),
+	)
+
+	stylePrimaryCTA = s.Of(
+		s.Padding(8, 18),
+		s.Radius(999),
+		s.FontSize(13),
+		s.FontWeight(s.Semibold),
+		s.Cursor(s.CursorPointer),
+		s.Pressed(s.Scale(0.97)),
+		ui.Animate(trPress),
+	)
+
+	styleSegmentRow = s.Of(
+		s.Width(s.Fill),
+		s.Padding(7, 8),
+		s.Gap(8),
+		s.Radius(8),
+		s.Align(s.Center),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		s.Pressed(s.Scale(0.985)),
+		s.Enter(s.Opacity(0), s.Scale(0.97)),
+		s.Exit(s.Opacity(0), s.Scale(0.97)),
+		ui.Animate(trRow),
+	)
+
+	styleTooltip = s.Of(
+		s.Radius(7),
+		s.Padding(4, 8),
+		s.FontSize(11),
+		s.Enter(s.Opacity(0), s.Scale(0.97)),
+		s.Exit(s.Opacity(0), s.Scale(0.97)),
+		ui.Animate(trTooltip),
+	)
+
+	styleInspectorCol = s.Of(
+		s.Width(332),
+		s.MinWidth(300),
+		s.MaxWidth(360),
+		s.Height(s.Fill),
+		s.NoShrink(true),
+	)
+
+	styleSettingRow = s.Of(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Gap(8),
+		s.Padding(3, 0),
+	)
+)

@@ -1,13 +1,14 @@
 # AcayCut
 
-AcayCut is a video-first desktop editor for Windows and macOS, built with C#/.NET 10 and Avalonia. Its editing flow follows AvaMedia's visual clip workflow: a video-frame crop overlay, a segment timeline, per-segment transform settings, multiple split strategies, fast copy, compression, and sample-based slimming. FFmpeg and FFprobe are bundled with release packages.
+AcayCut is a video-first desktop editor for Windows and macOS, built with Go and **MyGo Native GPU UI** (Metal on macOS, Direct3D 11 on Windows, no WebView). Its editing flow follows AvaMedia's visual clip workflow: hardware-decoded video preview with automatic FFmpeg fallback, a GPU filmstrip segment timeline, an 8-handle visual crop overlay, per-segment transform settings, multiple split strategies, fast copy, compression, and sample-based slimming. FFmpeg and FFprobe are bundled with release packages.
 
 ## Editing
 
-- Drag the timeline handles to trim a segment; timecode fields provide fine adjustment and frame-step buttons nudge the playhead. Preview is a silent video-frame stream.
+- GPU hardware-accelerated playback via `mygo/ui/video` (AVFoundation/Metal on macOS, Media Foundation/Direct3D 11 on Windows) with automatic FFmpeg frame-stream fallback for containers/codecs not natively decoded by the OS (such as MKV on macOS).
+- Drag timeline handles to trim a segment with live floating scrub thumbnail previews; zoom the filmstrip timeline (`1×–10×`), inspect side-by-side start/end frame thumbnails, refine via timecode fields, and nudge frame-by-frame.
 - Select, add, duplicate, reorder, split, and remove segments. Each segment keeps its own crop, speed, rotation, mirror, fade, and volume settings.
 - Split the current segment by equal count, segment duration, or explicit timecodes. Review the resulting boundaries before applying; at most 100 segments are allowed.
-- Draw the crop region directly over the source frame. Drag inside it to move it and drag a corner to resize; choose free, original, 16:9, 4:3, 1:1, or 9:16 proportions. The interface has no pixel-coordinate entry fields.
+- Draw the crop region directly over the source frame with 8 draggable handles, rule-of-thirds guides, and keyboard arrow nudging (`Shift` accelerates, `Esc` cancels the active drag); choose free, original, 16:9, 4:3, 1:1, or 9:16 proportions. The interface has no pixel-coordinate entry fields.
 - Choose Fast Copy for quick keyframe-boundary cuts, or precise encoding to apply crop, speed, transforms, and fades. Fast Copy reports when an edit requires re-encoding.
 - Export each segment as its own MP4, MOV, or MKV. Existing files and the source are never overwritten.
 
@@ -17,16 +18,22 @@ AcayCut is a video-first desktop editor for Windows and macOS, built with C#/.NE
 - HDR HLG and PQ sources are tone-mapped to SDR during re-encoding. Dolby Vision Profile 5 and unrecognized Dolby Vision base layers are rejected with a reason.
 - Slimming encodes seven evenly spaced real samples at candidate quality levels, compares them with SSIM, and also considers a square-pixel size candidate for non-square-pixel video. It estimates the full output and offers the smallest candidate that meets the selected quality floor. The app exports only when the estimate predicts at least a 5% reduction; it checks the actual output and deletes it if the reduction falls short.
 
-## Current limits
-
-AcayCut edits one source video at a time. Preview playback is silent. Slimming analyzes SDR single-video-track sources; HDR/Dolby Vision sources should use compression. Compression and slimming use software H.264/HEVC encoding; automatic GPU selection, AvaMedia's orientation-recognition model, multi-file batch workflows, audio preview, subtitle editing/burn-in, and other AI video tools are not included. MKV slimming and clip export can copy subtitle streams.
-
 ## Build
 
-Install the .NET 10 SDK, then run:
+Install Go (see `go.mod`, toolchain auto-downloads if needed), then run:
 
 ```sh
-dotnet run --project src/AcayCut
+go run -tags mygo_nowebview .
+```
+
+Build a release binary without WebView overhead:
+
+```sh
+# macOS (Metal GPU)
+go build -tags mygo_nowebview -ldflags "-s -w" -o build/AcayCut .
+
+# Windows x64 (Direct3D 11 GPU, pure Go cross-compile, no CGO)
+GOOS=windows GOARCH=amd64 go build -tags mygo_nowebview -ldflags "-s -w -H=windowsgui" -o build/AcayCut.exe .
 ```
 
 The macOS release package requires macOS 15 or later.
@@ -35,7 +42,7 @@ For local development, install FFmpeg 9 on `PATH`. Release packages carry the ma
 
 ## Release
 
-Update `AcayCutVersion` in `Directory.Build.props`, commit the change, and push a matching `v<version>` tag. GitHub Actions builds a self-contained Windows x64 package and a macOS Apple Silicon DMG, bundles FFmpeg/FFprobe, and publishes both files as release assets.
+Update `AcayCutVersion` in `Directory.Build.props` and `version` in `mygo.json`, commit the change, and push a matching `v<version>` tag. GitHub Actions builds a native GPU Windows x64 package and a macOS Apple Silicon DMG, bundles FFmpeg/FFprobe, and publishes both files as release assets.
 
 ## License
 

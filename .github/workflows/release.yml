@@ -14,25 +14,43 @@ jobs:
       matrix:
         include:
           - runner: windows-2022
-            rid: win-x64
+            goos: windows
+            goarch: amd64
             asset: windows-x64
           - runner: macos-15
-            rid: osx-arm64
+            goos: darwin
+            goarch: arm64
             asset: macos-arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-go@v5
         with:
-          dotnet-version: 10.0.x
+          go-version-file: go.mod
       - name: Check tag and project version
         shell: pwsh
         run: |
           $version = [regex]::Match((Get-Content Directory.Build.props -Raw), '<AcayCutVersion>([^<]+)</AcayCutVersion>').Groups[1].Value
           if ($env:GITHUB_REF_NAME -ne "v$version") { throw "Tag must be v$version" }
-      - name: Publish application
+          $mygoVersion = (Get-Content mygo.json -Raw | ConvertFrom-Json).version
+          if ($mygoVersion -ne $version) { throw "mygo.json version ($mygoVersion) must match Directory.Build.props ($version)" }
+      - name: Build Windows native GPU binary
+        if: runner.os == 'Windows'
+        env:
+          GOOS: windows
+          GOARCH: amd64
         shell: pwsh
-        run: dotnet publish src/AcayCut/AcayCut.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PublishSingleFile=false -o artifacts/app
+        run: |
+          New-Item -ItemType Directory -Path artifacts/app -Force | Out-Null
+          go build -tags mygo_nowebview -ldflags "-s -w -H=windowsgui" -o artifacts/app/AcayCut.exe .
+      - name: Build macOS native GPU binary
+        if: runner.os == 'macOS'
+        env:
+          GOOS: darwin
+          GOARCH: arm64
+        run: |
+          mkdir -p artifacts/app
+          go build -tags mygo_nowebview -ldflags "-s -w" -o artifacts/app/AcayCut .
       - name: Bundle FFmpeg on Windows
         if: runner.os == 'Windows'
         env:
@@ -47,7 +65,9 @@ jobs:
       - name: Package Windows portable app
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path artifacts/app/* -DestinationPath "artifacts/AcayCut-${{ github.ref_name }}-${{ matrix.asset }}.zip"
+        run: |
+          Copy-Item THIRD-PARTY-NOTICES.md artifacts/app/THIRD-PARTY-NOTICES.md -Force
+          Compress-Archive -Path artifacts/app/* -DestinationPath "artifacts/AcayCut-${{ github.ref_name }}-${{ matrix.asset }}.zip"
       - name: Package macOS app and DMG
         if: runner.os == 'macOS'
         run: |
@@ -58,7 +78,7 @@ jobs:
           cat > "$APP/Contents/Info.plist" <<'PLIST'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict><key>CFBundleExecutable</key><string>AcayCut</string><key>CFBundleIdentifier</key><string>dev.acaycut.app</string><key>CFBundleName</key><string>AcayCut</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>0.1.0</string><key>LSMinimumSystemVersion</key><string>15.0</string></dict></plist>
+          <plist version="1.0"><dict><key>CFBundleExecutable</key><string>AcayCut</string><key>CFBundleIdentifier</key><string>dev.acaycut.app</string><key>CFBundleName</key><string>AcayCut</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>0.3.0</string><key>LSMinimumSystemVersion</key><string>15.0</string><key>NSHighResolutionCapable</key><true/></dict></plist>
           PLIST
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${GITHUB_REF_NAME#v}" "$APP/Contents/Info.plist"
           codesign --force --deep --sign - "$APP"
@@ -85,4 +105,4 @@ jobs:
         run: |
           gh release create "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" \
             --title "AcayCut $TAG" \
-            --notes "Windows x64 and macOS Apple Silicon packages. The bundled FFmpeg 9.0.2 binaries and checksums are in the media-v9.0.2 release; corresponding source archives are linked there. AcayCut is licensed under AGPL-3.0-or-later."
+            --notes "Windows x64 and macOS Apple Silicon native GPU packages (built with Go + MyGo). The bundled FFmpeg 9.0.2 binaries and checksums are in the media-v9.0.2 release; corresponding source archives are linked there. AcayCut is licensed under AGPL-3.0-or-later."
