@@ -1,3 +1,3 @@
 # UI reference
 
-`editor-crop.png` is a structural reference for a source-frame crop editor. Follow the current [UISPEC.MD](../../UISPEC.MD) for AcayCut's simpler first-release layout and native controls.
+`editor-demo.png` and `editor-crop.png` are structural references for clip editing and crop selection. Follow [UISPEC.MD](../../UISPEC.MD); AcayCut uses the visible timeline and in-frame crop gestures, without coordinate entry fields.

@@ -1,25 +1,27 @@
 # AcayCut UI specification
 
-This is a small native desktop editor for Windows and macOS. Use the system window frame and Avalonia's native controls. Keep one clear workflow: choose a video, set the time range and optional picture crop, choose the split count and output folder, then export.
+AcayCut is a video-first desktop editor for Windows and macOS. Its primary workflow follows AvaMedia's clip editor: source video preview, visual time range and segment editing, per-segment picture controls, then export/compression settings. FFmpeg and FFprobe ship with release packages.
 
 ## Required
 
-- Keep controls in a single compact editing window; do not add a media library, tool sidebar, or persistent task queue.
-- Use theme-aware system colors and controls. Do not hard-code colors for interactive states.
-- Keep Chinese labels complete. Prefer short direct labels and explain crop units (pixels) and time units (seconds).
-- Every icon-only control needs a tooltip and accessible name. Prefer text buttons in the first release.
-- Show real video dimensions, duration, output destination, progress, and errors. Do not show sample media or placeholder progress as real information.
-- Do not overwrite the source file or an existing output.
-- Do not show keyboard shortcuts in the interface. If shortcuts are added later, put them in tooltips.
+- The selected video is the main editing surface. Show the current decoded source frame and actual duration, dimensions, playback position, and processing status.
+- Trim ranges and segment boundaries are manipulated on a visual timeline. Timecode fields may refine an active range, but do not replace the timeline.
+- Crop is drawn, moved, and resized directly over the displayed source frame. Do not show X/Y/width/height entry fields or require users to enter pixel coordinates.
+- Crop aspect choices are Free, Original, 16:9, 4:3, 1:1, and 9:16. Keep the selection within the displayed image and preserve its relationship to source pixels as the preview resizes.
+- Clip settings are scoped to the selected segment. Segment order and export order are visible together.
+- Use native system window chrome, theme-aware resources, and readable Chinese labels. Icon-only controls need accessible names and tooltips.
+- Display real video metadata, output settings, estimates, progress, and errors. Never show placeholder media or invented progress.
+- Preserve source files and never overwrite existing outputs.
+- Do not show keyboard shortcuts directly in labels; put them in tooltips when supported.
 
-## First-release layout
+## Layout
 
-Header: app name, one-line purpose, and Open Video action.
-
-Workspace: source frame preview on the left; trim, optional crop, split count, output destination, and export controls on the right.
-
-Footer: one concise status line for readiness, progress, completion, or an actionable error.
+- Header: app name, video open action, and the focused video operation (Edit, Compress, Slim).
+- Preview area: video frame with crop overlay, transport controls, source timecode, and the segment timeline.
+- Inspector: ordered segment list and settings for the current segment; compression and slimming use their own parameter panels.
+- Footer: export destination, output format/quality summary, progress, and one primary action.
 
 ## References
 
-See the dark crop-editor reference in [docs/ui/editor-crop.png](docs/ui/editor-crop.png). It is a structural reference for source-frame crop controls; AcayCut's first-release screen stays smaller and uses native Avalonia controls.
+- [editor-demo.png](docs/ui/editor-demo.png): clip list, preview transport, time range timeline, segment boundaries, and per-segment settings.
+- [editor-crop.png](docs/ui/editor-crop.png): crop selection overlay, aspect presets, and resize handles. Numeric coordinates visible in this historical reference are not an interaction pattern for AcayCut.
