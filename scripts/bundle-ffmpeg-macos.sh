@@ -5,7 +5,7 @@ archive_name='AvaMedia-FFmpeg-9.0.2-osx-arm64.tar.gz'
 expected='54d88ec0d703e3a8b9e3a85e31c7406f48545418dbc327bbe602ef06646f53f6'
 work="${RUNNER_TEMP:-/tmp}/acaycut-ffmpeg"
 mkdir -p "$work" "$destination"
-gh release download media-v1.1.101 --repo mcxen/AvaMedia --pattern "$archive_name" --dir "$work" --clobber
+gh release download media-v9.0.2 --repo mcxen/AcayCut --pattern "$archive_name" --dir "$work" --clobber
 printf '%s  %s\n' "$expected" "$work/$archive_name" | shasum -a 256 --check
 mkdir -p "$work/extracted"
 tar -xzf "$work/$archive_name" -C "$work/extracted"

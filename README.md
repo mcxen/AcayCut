@@ -22,7 +22,7 @@ dotnet run --project src/AcayCut
 
 The macOS release package requires macOS 15 or later.
 
-For local development, install FFmpeg 9 on `PATH`. Release packages carry the matching FFmpeg 9.0.2 LGPL/GPL build from the [AvaMedia media-tools release](https://github.com/mcxen/AvaMedia/releases/tag/media-v1.1.101). The package archive, license notices, and corresponding source archives are linked from each AcayCut release.
+For local development, install FFmpeg 9 on `PATH`. Release packages carry the matching FFmpeg 9.0.2 LGPL/GPL build from AcayCut's [media runtime release](https://github.com/mcxen/AcayCut/releases/tag/media-v9.0.2). The package archive, license notices, and corresponding source archives are linked from each AcayCut release.
 
 ## Release
 

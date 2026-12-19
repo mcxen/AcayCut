@@ -2,7 +2,7 @@
 
 ## FFmpeg
 
-Release packages include FFmpeg and FFprobe 9.0.2 from the AvaMedia media-tools build. That build is configured with GPL components and is licensed under GPL-3.0-or-later. Each release links its exact binary archive, SHA-256 checksum, license notices, and corresponding source archive at https://github.com/mcxen/AvaMedia/releases/tag/media-v1.1.101.
+Release packages include FFmpeg and FFprobe 9.0.2 from AcayCut's [media runtime release](https://github.com/mcxen/AcayCut/releases/tag/media-v9.0.2). The binaries are configured with GPL components and are licensed under GPL-3.0-or-later. That release provides the exact binary archives and SHA-256 checksums. The corresponding source archives, dependency notices, and rebuild recipes are linked from https://github.com/mcxen/AvaMedia/releases/tag/media-v1.1.101.
 
 ## Avalonia
 

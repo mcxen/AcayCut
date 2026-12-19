@@ -35,10 +35,14 @@ jobs:
         run: dotnet publish src/AcayCut/AcayCut.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PublishSingleFile=false -o artifacts/app
       - name: Bundle FFmpeg on Windows
         if: runner.os == 'Windows'
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: ./scripts/Bundle-FFmpeg-Windows.ps1 -Destination artifacts/app/tools
       - name: Bundle FFmpeg on macOS
         if: runner.os == 'macOS'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: ./scripts/bundle-ffmpeg-macos.sh artifacts/app/tools
       - name: Package Windows portable app
         if: runner.os == 'Windows'
@@ -81,4 +85,4 @@ jobs:
         run: |
           gh release create "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" \
             --title "AcayCut $TAG" \
-            --notes "Windows x64 and macOS Apple Silicon packages. The matching FFmpeg 9.0.2 GPL source and binary notices are available at https://github.com/mcxen/AvaMedia/releases/tag/media-v1.1.101. AcayCut is licensed under AGPL-3.0-or-later."
+            --notes "Windows x64 and macOS Apple Silicon packages. The bundled FFmpeg 9.0.2 binaries and checksums are in the media-v9.0.2 release; corresponding source archives are linked there. AcayCut is licensed under AGPL-3.0-or-later."
