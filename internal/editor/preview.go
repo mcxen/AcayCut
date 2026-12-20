@@ -314,6 +314,7 @@ func (a *AppState) renderPreviewStage() {
 					return
 				}
 				stageEl.Focus()
+				a.BeginEditTransaction()
 				dragging = true
 				beforeCrop = seg.Crop
 				anchor = toSource(ev.X, ev.Y, img)
@@ -337,8 +338,11 @@ func (a *AppState) renderPreviewStage() {
 					a.SetSelectedCrop(resizeCrop(gesture, cur))
 				}
 			case ui.PointerRelease, ui.PointerCancel:
-				if dragging && ev.Kind == ui.PointerCancel {
-					a.SetSelectedCrop(beforeCrop)
+				if dragging {
+					if ev.Kind == ui.PointerCancel {
+						a.SetSelectedCrop(beforeCrop)
+					}
+					a.EndEditTransaction(ev.Kind == ui.PointerCancel)
 				}
 				dragging = false
 				gesture = cropNone
@@ -357,6 +361,7 @@ func (a *AppState) renderPreviewStage() {
 				dragging = false
 				gesture = cropNone
 				a.SetSelectedCrop(beforeCrop)
+				a.EndEditTransaction(true)
 				return true
 			}
 			stepPx := 1.0
@@ -381,6 +386,7 @@ func (a *AppState) renderPreviewStage() {
 			}
 			nx := clampF(seg.Crop.X+dx, 0, 1-seg.Crop.W)
 			ny := clampF(seg.Crop.Y+dy, 0, 1-seg.Crop.H)
+			a.pushUndoTag("crop-nudge")
 			a.SetSelectedCrop(media.CropRect{X: nx, Y: ny, W: seg.Crop.W, H: seg.Crop.H})
 			return true
 		}).
@@ -533,6 +539,14 @@ func (a *AppState) renderPreviewStage() {
 						s.Background(colorStagePill),
 					).Children(func() {
 						ui.Text(func() string {
+							if a.PreviewResultMode.Get() && a.IsPlaying.Get() {
+								plan := a.EffectiveExportSegmentsTracked()
+								idx := a.PreviewSegIndex.Get()
+								if len(plan) > 0 && idx >= 0 && idx < len(plan) {
+									cur := plan[idx]
+									return fmt.Sprintf("预览结果 %d/%d · %s – %s", idx+1, len(plan), media.FormatShortTime(cur.Start), media.FormatShortTime(cur.End))
+								}
+							}
 							seg, _, ok := a.SelectedSegmentTracked()
 							if !ok {
 								return ""
@@ -583,7 +597,7 @@ func (a *AppState) renderTransportBar() {
 				})
 			})
 
-			ui.Button("").Label("上一帧").Tooltip("上一帧 (←)").
+			ui.Button("").Label("上一帧").Tooltip("上一帧 (←) · 上一关键帧 (Alt+←)").
 				Disabled(func() bool { return !hasVideo() }).
 				Style(styleIconBtn).
 				OnClick(func() { a.StepFrame(false) }).
@@ -598,7 +612,7 @@ func (a *AppState) renderTransportBar() {
 					}
 					return "播放"
 				}).
-				Tooltip("播放 / 暂停 (空格)").
+				Tooltip("播放 / 暂停 (空格 · J/K/L 变速)").
 				Disabled(func() bool { return !hasVideo() }).
 				Style(stylePlayBtn).
 				OnClick(a.TogglePlayback).
@@ -610,7 +624,7 @@ func (a *AppState) renderTransportBar() {
 					})
 				})
 
-			ui.Button("").Label("下一帧").Tooltip("下一帧 (→)").
+			ui.Button("").Label("下一帧").Tooltip("下一帧 (→) · 下一关键帧 (Alt+→)").
 				Disabled(func() bool { return !hasVideo() }).
 				Style(styleIconBtn).
 				OnClick(func() { a.StepFrame(true) }).

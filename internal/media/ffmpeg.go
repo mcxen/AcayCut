@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -350,6 +351,60 @@ func ExtractFilmstripJPEGs(ctx context.Context, videoPath string, duration float
 		return nil, err
 	}
 	return subsample(splitJPEGs(raw)), nil
+}
+
+func ExtractWaveform(ctx context.Context, videoPath string, buckets int) ([]float32, error) {
+	if buckets <= 0 {
+		buckets = 480
+	}
+	ffmpeg, err := Resolve("ffmpeg")
+	if err != nil {
+		return nil, err
+	}
+	raw, err := runBytes(ctx, ffmpeg,
+		"-hide_banner", "-loglevel", "error", "-nostdin",
+		"-threads", "0",
+		"-i", videoPath,
+		"-vn", "-ac", "1", "-ar", "400",
+		"-f", "s16le", "pipe:1",
+	)
+	if err != nil || len(raw) < 2 {
+		return nil, err
+	}
+	totalSamples := len(raw) / 2
+	if totalSamples == 0 {
+		return nil, nil
+	}
+	peaks := make([]float64, buckets)
+	maxPeak := 0.0
+	for b := 0; b < buckets; b++ {
+		s0 := b * totalSamples / buckets
+		s1 := (b + 1) * totalSamples / buckets
+		if s1 <= s0 {
+			s1 = min(totalSamples, s0+1)
+		}
+		peak := 0.0
+		for i := s0; i < s1; i++ {
+			v := int16(binary.LittleEndian.Uint16(raw[i*2:]))
+			amp := math.Abs(float64(v)) / 32768.0
+			if amp > peak {
+				peak = amp
+			}
+		}
+		peaks[b] = peak
+		if peak > maxPeak {
+			maxPeak = peak
+		}
+	}
+	if maxPeak < 1e-5 {
+		return nil, nil
+	}
+	out := make([]float32, buckets)
+	for i, p := range peaks {
+		norm := clamp(p/maxPeak, 0, 1)
+		out[i] = float32(math.Pow(norm, 0.72))
+	}
+	return out, nil
 }
 
 func FindAdjacentFrame(ctx context.Context, videoPath string, current float64, next bool, frameRate float64) (float64, error) {

@@ -70,7 +70,7 @@ func (a *AppState) renderEditInspector() {
 							OnClick(func() { a.MoveSelectedSegment(1) }).
 							Children(func() { ui.Icon(iconArrowDown).Style(s.Width(14), s.Height(14)) })
 
-						ui.Button("").Label("删除片段").Tooltip("删除").
+						ui.Button("").Label("删除片段").Tooltip("删除片段 (Delete)").
 							Disabled(func() bool { return len(a.Segments.Get()) <= 1 }).
 							Style(styleIconBtn, s.Width(26), s.Height(26)).
 							OnClick(a.RemoveSelectedSegment).
@@ -199,7 +199,7 @@ func (a *AppState) renderEditInspector() {
 				})
 
 				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Margin(4, 0, 0, 0)).Children(func() {
-					ui.Button("").Label("播放片段").Tooltip("播放片段").
+					ui.Button("").Label("播放片段").Tooltip("从起点播放当前片段").
 						Disabled(func() bool { return !hasVideo() }).
 						Style(stylePillButton, s.Grow(1), s.Justify(s.Center)).
 						OnClick(a.PlaySegmentFromStart).
@@ -207,6 +207,27 @@ func (a *AppState) renderEditInspector() {
 							ui.Icon(iconPlay).Style(s.Width(12), s.Height(12))
 							ui.Text("播放片段").Style(s.NoWrap(true))
 						})
+
+					previewActive := func() bool { return a.PreviewResultMode.Get() && a.IsPlaying.Get() }
+					ui.Button("").Label("预览结果").Tooltip("按导出顺序连续预览所有保留片段").
+						Disabled(func() bool { return !hasVideo() || len(a.EffectiveExportSegmentsTracked()) == 0 }).
+						Style(
+							stylePillButton,
+							s.Grow(1), s.Justify(s.Center),
+							s.When(previewActive, stylePillActive),
+						).
+						OnClick(a.TogglePreviewResult).
+						Children(func() {
+							ui.Icon(iconEye).Style(s.Width(13), s.Height(13))
+							ui.Text("预览结果").Style(s.NoWrap(true))
+						})
+				})
+
+				ui.Row().Style(s.Width(s.Fill), s.Padding(4, 0, 0, 0), s.Align(s.Center)).Children(func() {
+					ui.Checkbox(a.InvertSelection, "反选：去除所选片段").
+						Disabled(func() bool { return !hasVideo() }).
+						Style(s.FontSize(12)).
+						OnChange(a.OnInvertSelectionChanged)
 				})
 			})
 

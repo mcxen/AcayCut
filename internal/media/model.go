@@ -326,6 +326,56 @@ func ParseTime(text string) (float64, bool) {
 	return total, true
 }
 
+func InvertSegments(segments []ClipSegment, duration float64) []ClipSegment {
+	if duration <= 0.04 {
+		return nil
+	}
+	var excluded []TimeRange
+	for _, seg := range segments {
+		st := clamp(seg.Start, 0, duration)
+		en := clamp(seg.End, 0, duration)
+		if en-st >= 0.001 {
+			excluded = append(excluded, TimeRange{Start: st, End: en})
+		}
+	}
+	if len(excluded) == 0 {
+		return []ClipSegment{NewSegment(1, "保留 1", 0, duration)}
+	}
+	sort.Slice(excluded, func(i, j int) bool {
+		if excluded[i].Start == excluded[j].Start {
+			return excluded[i].End < excluded[j].End
+		}
+		return excluded[i].Start < excluded[j].Start
+	})
+	merged := []TimeRange{excluded[0]}
+	for _, r := range excluded[1:] {
+		last := &merged[len(merged)-1]
+		if r.Start <= last.End+0.001 {
+			if r.End > last.End {
+				last.End = r.End
+			}
+		} else {
+			merged = append(merged, r)
+		}
+	}
+	var kept []ClipSegment
+	cursor := 0.0
+	for _, r := range merged {
+		if r.Start-cursor >= 0.04 {
+			idx := len(kept) + 1
+			kept = append(kept, NewSegment(idx, fmt.Sprintf("保留 %d", idx), cursor, r.Start))
+		}
+		if r.End > cursor {
+			cursor = r.End
+		}
+	}
+	if duration-cursor >= 0.04 {
+		idx := len(kept) + 1
+		kept = append(kept, NewSegment(idx, fmt.Sprintf("保留 %d", idx), cursor, duration))
+	}
+	return kept
+}
+
 func BuildSplitRanges(segment ClipSegment, mode int, rawValue string) ([]TimeRange, error) {
 	var ranges []TimeRange
 	switch mode {

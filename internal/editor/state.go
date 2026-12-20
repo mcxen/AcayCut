@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,6 +34,12 @@ const (
 type FilmFrame struct {
 	At  float64
 	Bmp *ui.Bitmap
+}
+
+type editSnapshot struct {
+	Segments        []media.ClipSegment
+	SelectedID      int
+	InvertSelection bool
 }
 
 type CompressionSettings struct {
@@ -62,34 +69,49 @@ type AppState struct {
 	GPUInfo         *ui.Signal[media.GPUInfo]
 	UseGPU          *ui.Signal[bool]
 
-	NativePlayer    *ui.Signal[*ui.VideoPlayer]
-	UseNativePlayer *ui.Signal[bool]
-	FallbackFrame   *ui.Signal[*ui.Bitmap]
-	Filmstrip       *ui.Signal[[]FilmFrame]
-	StartThumb      *ui.Signal[*ui.Bitmap]
-	EndThumb        *ui.Signal[*ui.Bitmap]
-	Playhead        *ui.Signal[float64]
-	IsPlaying       *ui.Signal[bool]
-	LoopSegment     *ui.Signal[bool]
-	Muted           *ui.Signal[bool]
+	NativePlayer      *ui.Signal[*ui.VideoPlayer]
+	UseNativePlayer   *ui.Signal[bool]
+	FallbackFrame     *ui.Signal[*ui.Bitmap]
+	Filmstrip         *ui.Signal[[]FilmFrame]
+	Waveform          *ui.Signal[[]float32]
+	Keyframes         *ui.Signal[[]float64]
+	StartThumb        *ui.Signal[*ui.Bitmap]
+	EndThumb          *ui.Signal[*ui.Bitmap]
+	Playhead          *ui.Signal[float64]
+	IsPlaying         *ui.Signal[bool]
+	PreviewResultMode *ui.Signal[bool]
+	LoopSegment       *ui.Signal[bool]
+	Muted             *ui.Signal[bool]
 
 	TimelineZoom   *ui.Signal[float64]
 	TimelineScroll *ui.Signal[float64]
 	CropAspectIdx  *ui.Signal[int]
 	CropVersion    *ui.Signal[int]
 
-	Segments       *ui.Signal[[]media.ClipSegment]
-	SelectedID     *ui.Signal[int]
-	nextSegmentID  int
-	syncingInputs  bool
-	StartTimeInput *ui.Signal[string]
-	EndTimeInput   *ui.Signal[string]
-	SpeedInput     *ui.Signal[string]
-	RotationInput  *ui.Signal[string]
-	FadeInInput    *ui.Signal[string]
-	FadeOutInput   *ui.Signal[string]
-	MirrorInput    *ui.Signal[bool]
-	VolumeInput    *ui.Signal[float64]
+	Segments        *ui.Signal[[]media.ClipSegment]
+	SelectedID      *ui.Signal[int]
+	InvertSelection *ui.Signal[bool]
+	CanUndo         *ui.Signal[bool]
+	CanRedo         *ui.Signal[bool]
+	PreviewSegIndex *ui.Signal[int]
+	nextSegmentID   int
+	syncingInputs   bool
+	shuttleRate     float64
+	lastRewindAt    time.Time
+	rewindStep      float64
+	undoStack       []editSnapshot
+	redoStack       []editSnapshot
+	lastUndoTag     string
+	lastUndoAt      time.Time
+	txPending       bool
+	StartTimeInput  *ui.Signal[string]
+	EndTimeInput    *ui.Signal[string]
+	SpeedInput      *ui.Signal[string]
+	RotationInput   *ui.Signal[string]
+	FadeInInput     *ui.Signal[string]
+	FadeOutInput    *ui.Signal[string]
+	MirrorInput     *ui.Signal[bool]
+	VolumeInput     *ui.Signal[float64]
 
 	SplitMode    *ui.Signal[string]
 	SplitValue   *ui.Signal[string]
@@ -97,6 +119,7 @@ type AppState struct {
 	PendingSplit *ui.Signal[[]media.TimeRange]
 
 	ExportMode    *ui.Signal[string]
+	ExportLayout  *ui.Signal[string]
 	ExportFormat  *ui.Signal[string]
 	ExportQuality *ui.Signal[string]
 
@@ -131,6 +154,8 @@ type AppState struct {
 	loadCancel          context.CancelFunc
 	frameCancel         context.CancelFunc
 	filmstripCancel     context.CancelFunc
+	waveformCancel      context.CancelFunc
+	keyframeCancel      context.CancelFunc
 	thumbCancel         context.CancelFunc
 	playCancel          context.CancelFunc
 	exportCancel        context.CancelFunc
@@ -152,32 +177,39 @@ func NewAppState(win *mygo.Window) *AppState {
 		GPUInfo:         ui.NewSignal(media.GPUInfo{Backend: media.GPUNone, Name: "CPU"}),
 		UseGPU:          ui.NewSignal(false),
 
-		NativePlayer:    ui.NewSignalFunc[*ui.VideoPlayer](nil, nil),
-		UseNativePlayer: ui.NewSignal(false),
-		FallbackFrame:   ui.NewSignalFunc[*ui.Bitmap](nil, nil),
-		Filmstrip:       ui.NewSignalFunc([]FilmFrame(nil), nil),
-		StartThumb:      ui.NewSignalFunc[*ui.Bitmap](nil, nil),
-		EndThumb:        ui.NewSignalFunc[*ui.Bitmap](nil, nil),
-		Playhead:        ui.NewSignal(0.0),
-		IsPlaying:       ui.NewSignal(false),
-		LoopSegment:     ui.NewSignal(false),
-		Muted:           ui.NewSignal(false),
+		NativePlayer:      ui.NewSignalFunc[*ui.VideoPlayer](nil, nil),
+		UseNativePlayer:   ui.NewSignal(false),
+		FallbackFrame:     ui.NewSignalFunc[*ui.Bitmap](nil, nil),
+		Filmstrip:         ui.NewSignalFunc([]FilmFrame(nil), nil),
+		Waveform:          ui.NewSignalFunc([]float32(nil), nil),
+		Keyframes:         ui.NewSignalFunc([]float64(nil), nil),
+		StartThumb:        ui.NewSignalFunc[*ui.Bitmap](nil, nil),
+		EndThumb:          ui.NewSignalFunc[*ui.Bitmap](nil, nil),
+		Playhead:          ui.NewSignal(0.0),
+		IsPlaying:         ui.NewSignal(false),
+		PreviewResultMode: ui.NewSignal(false),
+		LoopSegment:       ui.NewSignal(false),
+		Muted:             ui.NewSignal(false),
 
 		TimelineZoom:   ui.NewSignal(1.0),
 		TimelineScroll: ui.NewSignal(0.0),
 		CropAspectIdx:  ui.NewSignal(0),
 		CropVersion:    ui.NewSignal(0),
 
-		Segments:       ui.NewSignalFunc([]media.ClipSegment(nil), nil),
-		SelectedID:     ui.NewSignal(0),
-		StartTimeInput: ui.NewSignal("00:00:00.000"),
-		EndTimeInput:   ui.NewSignal("00:00:00.000"),
-		SpeedInput:     ui.NewSignal("1×"),
-		RotationInput:  ui.NewSignal("保持原方向"),
-		FadeInInput:    ui.NewSignal("0"),
-		FadeOutInput:   ui.NewSignal("0"),
-		MirrorInput:    ui.NewSignal(false),
-		VolumeInput:    ui.NewSignal(1.0),
+		Segments:        ui.NewSignalFunc([]media.ClipSegment(nil), nil),
+		SelectedID:      ui.NewSignal(0),
+		InvertSelection: ui.NewSignal(false),
+		CanUndo:         ui.NewSignal(false),
+		CanRedo:         ui.NewSignal(false),
+		PreviewSegIndex: ui.NewSignal(0),
+		StartTimeInput:  ui.NewSignal("00:00:00.000"),
+		EndTimeInput:    ui.NewSignal("00:00:00.000"),
+		SpeedInput:      ui.NewSignal("1×"),
+		RotationInput:   ui.NewSignal("保持原方向"),
+		FadeInInput:     ui.NewSignal("0"),
+		FadeOutInput:    ui.NewSignal("0"),
+		MirrorInput:     ui.NewSignal(false),
+		VolumeInput:     ui.NewSignal(1.0),
 
 		SplitMode:    ui.NewSignal("按段数等分"),
 		SplitValue:   ui.NewSignal("3"),
@@ -185,6 +217,7 @@ func NewAppState(win *mygo.Window) *AppState {
 		PendingSplit: ui.NewSignalFunc([]media.TimeRange(nil), nil),
 
 		ExportMode:    ui.NewSignal("快速复制"),
+		ExportLayout:  ui.NewSignal("分别导出"),
 		ExportFormat:  ui.NewSignal("MP4"),
 		ExportQuality: ui.NewSignal("均衡"),
 
@@ -313,7 +346,7 @@ func (a *AppState) stopAllWorkers() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, fn := range []*context.CancelFunc{
-		&a.loadCancel, &a.frameCancel, &a.filmstripCancel, &a.thumbCancel, &a.exportCancel, &a.slimCancel,
+		&a.loadCancel, &a.frameCancel, &a.filmstripCancel, &a.waveformCancel, &a.keyframeCancel, &a.thumbCancel, &a.exportCancel, &a.slimCancel,
 	} {
 		if *fn != nil {
 			(*fn)()
@@ -372,6 +405,8 @@ func (a *AppState) LoadVideo(path string) {
 	a.cancelField(&a.loadCancel)
 	a.cancelField(&a.frameCancel)
 	a.cancelField(&a.filmstripCancel)
+	a.cancelField(&a.waveformCancel)
+	a.cancelField(&a.keyframeCancel)
 	a.cancelField(&a.thumbCancel)
 
 	if old := a.NativePlayer.Peek(); old != nil {
@@ -381,6 +416,8 @@ func (a *AppState) LoadVideo(path string) {
 	a.UseNativePlayer.Set(false)
 	a.FallbackFrame.Set(nil)
 	a.Filmstrip.Set(nil)
+	a.Waveform.Set(nil)
+	a.Keyframes.Set(nil)
 	a.StartThumb.Set(nil)
 	a.EndThumb.Set(nil)
 	a.InputPath.Set(path)
@@ -388,6 +425,9 @@ func (a *AppState) LoadVideo(path string) {
 	a.VideoInfo.Set(nil)
 	a.Segments.Set(nil)
 	a.SelectedID.Set(0)
+	a.InvertSelection.Set(false)
+	a.PreviewResultMode.Set(false)
+	a.resetHistory()
 	a.PendingSplit.Set(nil)
 	a.SplitPreview.Set("")
 	a.SlimPlan.Set(nil)
@@ -443,6 +483,10 @@ func (a *AppState) LoadVideo(path string) {
 			a.UpdateCompressionEstimate()
 			a.extractSingleFrame(0)
 			a.loadFilmstripAsync(path, info.Duration)
+			if info.HasAudio {
+				a.loadWaveformAsync(path)
+			}
+			a.loadKeyframesAsync(path)
 			a.refreshStartEndThumbs(seg.Start, seg.End)
 			a.StatusText.Set("")
 		})
@@ -475,6 +519,168 @@ func (a *AppState) SelectedSegmentTracked() (media.ClipSegment, int, bool) {
 		return segs[0], 0, true
 	}
 	return media.ClipSegment{}, -1, false
+}
+
+func (a *AppState) EffectiveExportSegments() []media.ClipSegment {
+	segs := a.Segments.Peek()
+	info := a.VideoInfo.Peek()
+	if info == nil || len(segs) == 0 {
+		return nil
+	}
+	if a.InvertSelection.Peek() {
+		return media.InvertSegments(segs, info.Duration)
+	}
+	return segs
+}
+
+func (a *AppState) EffectiveExportSegmentsTracked() []media.ClipSegment {
+	segs := a.Segments.Get()
+	info := a.VideoInfo.Get()
+	invert := a.InvertSelection.Get()
+	if info == nil || len(segs) == 0 {
+		return nil
+	}
+	if invert {
+		return media.InvertSegments(segs, info.Duration)
+	}
+	return segs
+}
+
+func (a *AppState) captureSnapshot() editSnapshot {
+	segs := a.Segments.Peek()
+	cp := make([]media.ClipSegment, len(segs))
+	copy(cp, segs)
+	return editSnapshot{
+		Segments:        cp,
+		SelectedID:      a.SelectedID.Peek(),
+		InvertSelection: a.InvertSelection.Peek(),
+	}
+}
+
+func snapshotsEqual(x, y editSnapshot) bool {
+	if x.SelectedID != y.SelectedID || x.InvertSelection != y.InvertSelection || len(x.Segments) != len(y.Segments) {
+		return false
+	}
+	for i := range x.Segments {
+		if x.Segments[i] != y.Segments[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *AppState) resetHistory() {
+	a.undoStack = nil
+	a.redoStack = nil
+	a.lastUndoTag = ""
+	a.txPending = false
+	a.CanUndo.Set(false)
+	a.CanRedo.Set(false)
+}
+
+func (a *AppState) pushSnapshot(snap editSnapshot) {
+	const maxUndo = 80
+	a.undoStack = append(a.undoStack, snap)
+	if len(a.undoStack) > maxUndo {
+		a.undoStack = a.undoStack[len(a.undoStack)-maxUndo:]
+	}
+	a.redoStack = nil
+	a.CanUndo.Set(len(a.undoStack) > 0)
+	a.CanRedo.Set(false)
+}
+
+func (a *AppState) pushUndo() {
+	a.lastUndoTag = ""
+	a.pushSnapshot(a.captureSnapshot())
+}
+
+func (a *AppState) pushUndoTag(tag string) {
+	now := time.Now()
+	if tag != "" && a.lastUndoTag == tag && now.Sub(a.lastUndoAt) < 600*time.Millisecond {
+		a.lastUndoAt = now
+		return
+	}
+	a.lastUndoTag = tag
+	a.lastUndoAt = now
+	a.pushSnapshot(a.captureSnapshot())
+}
+
+func (a *AppState) BeginEditTransaction() {
+	if a.txPending {
+		return
+	}
+	a.txPending = true
+	a.pushUndo()
+}
+
+func (a *AppState) EndEditTransaction(cancelled bool) {
+	if !a.txPending {
+		return
+	}
+	a.txPending = false
+	if len(a.undoStack) == 0 {
+		return
+	}
+	if cancelled || snapshotsEqual(a.undoStack[len(a.undoStack)-1], a.captureSnapshot()) {
+		a.undoStack = a.undoStack[:len(a.undoStack)-1]
+		a.CanUndo.Set(len(a.undoStack) > 0)
+	}
+}
+
+func (a *AppState) applySnapshot(snap editSnapshot) {
+	a.StopPlayback()
+	cp := make([]media.ClipSegment, len(snap.Segments))
+	copy(cp, snap.Segments)
+	a.Segments.Set(cp)
+	a.SelectedID.Set(snap.SelectedID)
+	a.InvertSelection.Set(snap.InvertSelection)
+	a.PendingSplit.Set(nil)
+	a.SplitPreview.Set("")
+	if seg, _, ok := a.SelectedSegment(); ok {
+		a.syncControlsFromSegment(seg)
+		a.scheduleStartEndThumbs(seg.Start, seg.End)
+	}
+	a.CropVersion.Update(func(v int) int { return v + 1 })
+}
+
+func (a *AppState) Undo() {
+	if len(a.undoStack) == 0 {
+		return
+	}
+	a.lastUndoTag = ""
+	a.txPending = false
+	cur := a.captureSnapshot()
+	prev := a.undoStack[len(a.undoStack)-1]
+	a.undoStack = a.undoStack[:len(a.undoStack)-1]
+	a.redoStack = append(a.redoStack, cur)
+	a.applySnapshot(prev)
+	a.CanUndo.Set(len(a.undoStack) > 0)
+	a.CanRedo.Set(len(a.redoStack) > 0)
+}
+
+func (a *AppState) Redo() {
+	if len(a.redoStack) == 0 {
+		return
+	}
+	a.lastUndoTag = ""
+	a.txPending = false
+	cur := a.captureSnapshot()
+	next := a.redoStack[len(a.redoStack)-1]
+	a.redoStack = a.redoStack[:len(a.redoStack)-1]
+	a.undoStack = append(a.undoStack, cur)
+	a.applySnapshot(next)
+	a.CanUndo.Set(len(a.undoStack) > 0)
+	a.CanRedo.Set(len(a.redoStack) > 0)
+}
+
+func (a *AppState) OnInvertSelectionChanged() {
+	snap := a.captureSnapshot()
+	snap.InvertSelection = !snap.InvertSelection
+	a.lastUndoTag = ""
+	a.pushSnapshot(snap)
+	if a.PreviewResultMode.Peek() {
+		a.StopPlayback()
+	}
 }
 
 func (a *AppState) SelectSegment(id int) {
@@ -615,22 +821,75 @@ func (a *AppState) PlaySegmentFromStart() {
 	a.PlayFromCurrent()
 }
 
+func (a *AppState) TogglePreviewResult() {
+	if a.IsPlaying.Peek() && a.PreviewResultMode.Peek() {
+		a.StopPlayback()
+		return
+	}
+	a.PlayResultSequence()
+}
+
+func (a *AppState) PlayResultSequence() {
+	info := a.VideoInfo.Peek()
+	plan := a.EffectiveExportSegments()
+	if info == nil || len(plan) == 0 {
+		a.StatusText.Set("当前没有可预览的导出片段。")
+		return
+	}
+	a.StopPlayback()
+
+	pos := a.Playhead.Peek()
+	startIdx := 0
+	startPos := plan[0].Start
+	for i, seg := range plan {
+		if pos >= seg.Start && pos < seg.End-0.02 {
+			startIdx = i
+			startPos = pos
+			break
+		}
+	}
+
+	a.PreviewSegIndex.Set(startIdx)
+	a.PreviewResultMode.Set(true)
+	a.Playhead.Set(startPos)
+	a.IsPlaying.Set(true)
+
+	curSeg := plan[startIdx]
+	if a.UseNativePlayer.Peek() {
+		if p := a.NativePlayer.Peek(); p != nil {
+			p.SetRate(curSeg.Speed)
+			p.SetVolume(math.Min(1, curSeg.Volume))
+			p.SetMuted(a.Muted.Peek())
+			p.Seek(time.Duration(startPos * float64(time.Second)))
+			p.Play()
+			a.startNativePlaybackClock()
+			return
+		}
+	}
+	a.playFallbackSequence(plan, startIdx, startPos)
+}
+
 func (a *AppState) PlayFromCurrent() {
 	info := a.VideoInfo.Peek()
 	seg, _, ok := a.SelectedSegment()
 	if info == nil || !ok {
 		return
 	}
+	a.PreviewResultMode.Set(false)
 	pos := a.Playhead.Peek()
 	if pos < seg.Start || pos >= seg.End-0.02 {
 		pos = seg.Start
 		a.Playhead.Set(pos)
 	}
 	a.IsPlaying.Set(true)
+	rate := seg.Speed
+	if a.shuttleRate > 0 {
+		rate = a.shuttleRate
+	}
 
 	if a.UseNativePlayer.Peek() {
 		if p := a.NativePlayer.Peek(); p != nil {
-			p.SetRate(seg.Speed)
+			p.SetRate(rate)
 			p.SetVolume(math.Min(1, seg.Volume))
 			p.SetMuted(a.Muted.Peek())
 			p.Seek(time.Duration(pos * float64(time.Second)))
@@ -640,55 +899,87 @@ func (a *AppState) PlayFromCurrent() {
 		}
 	}
 
+	segCopy := seg
+	segCopy.Speed = rate
+	a.playFallbackSequence([]media.ClipSegment{segCopy}, 0, pos)
+}
+
+func (a *AppState) playFallbackSequence(plan []media.ClipSegment, startIdx int, startPos float64) {
 	a.cancelField(&a.playCancel)
 	ctx, cancel := context.WithCancel(context.Background())
 	a.setCancel(&a.playCancel, cancel)
 	path := a.InputPath.Peek()
-	speed := seg.Speed
-	startPos := pos
-	endPos := seg.End
+	planCopy := append([]media.ClipSegment(nil), plan...)
 
 	go func() {
-		cur := startPos
-		frameStep := speed / 15.0
-		interval := time.Second / 15
-		err := media.StreamPreviewFrames(ctx, path, startPos, math.Max(0.04, endPos-startPos), speed, func(jpegBytes []byte) bool {
-			if ctx.Err() != nil {
-				return false
-			}
-			bmp, decErr := ui.DecodeBitmap(jpegBytes)
-			if decErr == nil {
-				nextPos := math.Min(endPos, cur+frameStep)
-				cur = nextPos
-				a.post(func() {
-					if !a.IsPlaying.Peek() {
-						return
-					}
-					a.FallbackFrame.Set(bmp)
-					a.Playhead.Set(nextPos)
-				})
-			}
-			select {
-			case <-ctx.Done():
-				return false
-			case <-time.After(interval):
-				return true
-			}
-		})
-		a.post(func() {
+		idx := startIdx
+		curStart := startPos
+		for idx < len(planCopy) {
+			seg := planCopy[idx]
+			speed := math.Max(0.25, seg.Speed)
+			cur := curStart
+			frameStep := speed / 15.0
+			interval := time.Second / 15
+			err := media.StreamPreviewFrames(ctx, path, curStart, math.Max(0.04, seg.End-curStart), speed, func(jpegBytes []byte) bool {
+				if ctx.Err() != nil {
+					return false
+				}
+				bmp, decErr := ui.DecodeBitmap(jpegBytes)
+				if decErr == nil {
+					nextPos := math.Min(seg.End, cur+frameStep)
+					cur = nextPos
+					a.post(func() {
+						if !a.IsPlaying.Peek() {
+							return
+						}
+						a.FallbackFrame.Set(bmp)
+						a.Playhead.Set(nextPos)
+					})
+				}
+				select {
+				case <-ctx.Done():
+					return false
+				case <-time.After(interval):
+					return true
+				}
+			})
 			if ctx.Err() != nil {
 				return
 			}
 			if err != nil && !errors.Is(err, context.Canceled) {
-				a.StatusText.Set(err.Error())
-			}
-			if a.LoopSegment.Peek() && a.IsPlaying.Peek() {
-				a.Playhead.Set(seg.Start)
-				a.IsPlaying.Set(false)
-				a.PlayFromCurrent()
+				a.post(func() {
+					a.StatusText.Set(err.Error())
+					a.StopPlayback()
+				})
 				return
 			}
-			a.IsPlaying.Set(false)
+			idx++
+			if idx < len(planCopy) {
+				curStart = planCopy[idx].Start
+				nextIdx := idx
+				a.post(func() {
+					a.PreviewSegIndex.Set(nextIdx)
+					a.Playhead.Set(curStart)
+				})
+			}
+		}
+		a.post(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			if a.LoopSegment.Peek() && a.IsPlaying.Peek() {
+				if a.PreviewResultMode.Peek() {
+					a.PlayResultSequence()
+					return
+				}
+				if seg, _, ok := a.SelectedSegment(); ok {
+					a.Playhead.Set(seg.Start)
+					a.IsPlaying.Set(false)
+					a.PlayFromCurrent()
+					return
+				}
+			}
+			a.StopPlayback()
 		})
 	}()
 }
@@ -708,12 +999,60 @@ func (a *AppState) startNativePlaybackClock() {
 				return
 			}
 			p := a.NativePlayer.Peek()
-			seg, _, ok := a.SelectedSegment()
-			if p == nil || !ok {
+			if p == nil {
 				a.StopPlayback()
 				return
 			}
 			pos := p.Position().Seconds()
+
+			if a.PreviewResultMode.Peek() {
+				plan := a.EffectiveExportSegments()
+				idx := a.PreviewSegIndex.Peek()
+				if len(plan) == 0 || idx < 0 || idx >= len(plan) {
+					a.StopPlayback()
+					return
+				}
+				cur := plan[idx]
+				if pos >= cur.End-0.01 || p.Ended() {
+					if idx+1 < len(plan) {
+						nextIdx := idx + 1
+						a.PreviewSegIndex.Set(nextIdx)
+						next := plan[nextIdx]
+						p.SetRate(next.Speed)
+						p.SetVolume(math.Min(1, next.Volume))
+						p.Seek(time.Duration(next.Start * float64(time.Second)))
+						p.Play()
+						a.Playhead.Set(next.Start)
+						schedule()
+						return
+					}
+					if a.LoopSegment.Peek() {
+						a.PreviewSegIndex.Set(0)
+						first := plan[0]
+						p.SetRate(first.Speed)
+						p.SetVolume(math.Min(1, first.Volume))
+						p.Seek(time.Duration(first.Start * float64(time.Second)))
+						p.Play()
+						a.Playhead.Set(first.Start)
+						schedule()
+						return
+					}
+					p.Pause()
+					a.Playhead.Set(cur.End)
+					a.PreviewResultMode.Set(false)
+					a.IsPlaying.Set(false)
+					return
+				}
+				a.Playhead.Set(pos)
+				schedule()
+				return
+			}
+
+			seg, _, ok := a.SelectedSegment()
+			if !ok {
+				a.StopPlayback()
+				return
+			}
 			if pos >= seg.End-0.01 || p.Ended() {
 				if a.LoopSegment.Peek() {
 					p.Seek(time.Duration(seg.Start * float64(time.Second)))
@@ -724,6 +1063,7 @@ func (a *AppState) startNativePlaybackClock() {
 				}
 				p.Pause()
 				a.Playhead.Set(seg.End)
+				a.shuttleRate = 0
 				a.IsPlaying.Set(false)
 				return
 			}
@@ -743,7 +1083,86 @@ func (a *AppState) StopPlayback() {
 	if p := a.NativePlayer.Peek(); p != nil {
 		p.Pause()
 	}
+	a.shuttleRate = 0
+	a.PreviewResultMode.Set(false)
 	a.IsPlaying.Set(false)
+}
+
+func (a *AppState) ShuttlePause() {
+	a.StopPlayback()
+}
+
+func (a *AppState) ShuttleForward() {
+	if a.VideoInfo.Peek() == nil {
+		return
+	}
+	if !a.IsPlaying.Peek() || a.PreviewResultMode.Peek() {
+		a.StopPlayback()
+		a.shuttleRate = 1.0
+		a.PlayFromCurrent()
+		return
+	}
+	switch {
+	case a.shuttleRate < 1.5:
+		a.shuttleRate = 2.0
+	case a.shuttleRate < 3.5:
+		a.shuttleRate = 4.0
+	default:
+		a.shuttleRate = 4.0
+	}
+	if a.UseNativePlayer.Peek() {
+		if p := a.NativePlayer.Peek(); p != nil {
+			p.SetRate(a.shuttleRate)
+			return
+		}
+	}
+	a.PlayFromCurrent()
+}
+
+func (a *AppState) ShuttleBackward() {
+	info := a.VideoInfo.Peek()
+	if info == nil {
+		return
+	}
+	a.StopPlayback()
+	now := time.Now()
+	if now.Sub(a.lastRewindAt) < 400*time.Millisecond {
+		a.rewindStep = math.Min(4.0, a.rewindStep*1.5)
+	} else {
+		a.rewindStep = 1.0
+	}
+	a.lastRewindAt = now
+	a.Seek(clampF(a.Playhead.Peek()-a.rewindStep, 0, info.Duration))
+}
+
+func (a *AppState) JumpKeyframe(next bool) {
+	info := a.VideoInfo.Peek()
+	if info == nil {
+		return
+	}
+	kfs := a.Keyframes.Peek()
+	if len(kfs) == 0 {
+		a.StepFrame(next)
+		return
+	}
+	a.StopPlayback()
+	cur := a.Playhead.Peek()
+	const eps = 0.025
+	if next {
+		idx := sort.SearchFloat64s(kfs, cur+eps)
+		if idx < len(kfs) {
+			a.Seek(kfs[idx])
+			return
+		}
+		a.Seek(info.Duration)
+		return
+	}
+	idx := sort.SearchFloat64s(kfs, cur-eps)
+	if idx > 0 {
+		a.Seek(kfs[idx-1])
+		return
+	}
+	a.Seek(0)
 }
 
 func (a *AppState) ToggleMute() {
@@ -785,6 +1204,10 @@ func (a *AppState) NudgeSegmentBoundary(isStart bool, deltaFrames int) {
 	} else {
 		end = clampF(end+step, start+0.04, info.Duration)
 	}
+	if math.Abs(start-seg.Start) < 1e-6 && math.Abs(end-seg.End) < 1e-6 {
+		return
+	}
+	a.pushUndoTag("nudge")
 	a.SetSegmentRange(seg.ID, start, end)
 	if isStart {
 		a.Seek(start)
@@ -799,9 +1222,10 @@ func (a *AppState) SetSegmentStartAtPlayhead() {
 		return
 	}
 	ph := a.Playhead.Peek()
-	if ph >= seg.End-0.04 {
+	if ph >= seg.End-0.04 || math.Abs(ph-seg.Start) < 1e-6 {
 		return
 	}
+	a.pushUndo()
 	a.SetSegmentRange(seg.ID, ph, seg.End)
 }
 
@@ -811,9 +1235,10 @@ func (a *AppState) SetSegmentEndAtPlayhead() {
 		return
 	}
 	ph := a.Playhead.Peek()
-	if ph <= seg.Start+0.04 {
+	if ph <= seg.Start+0.04 || math.Abs(ph-seg.End) < 1e-6 {
 		return
 	}
+	a.pushUndo()
 	a.SetSegmentRange(seg.ID, seg.Start, ph)
 }
 
@@ -864,6 +1289,10 @@ func (a *AppState) ApplyStartEndInputs() {
 	if !ok1 || !ok2 || st < 0 || en > info.Duration || en-st < 0.04 {
 		return
 	}
+	if math.Abs(st-seg.Start) < 1e-6 && math.Abs(en-seg.End) < 1e-6 {
+		return
+	}
+	a.pushUndoTag("time-input")
 	a.SetSegmentRange(seg.ID, st, en)
 }
 
@@ -883,6 +1312,13 @@ func (a *AppState) ApplySegmentSettings() {
 	if fadeOut < 0 || math.IsNaN(fadeOut) {
 		fadeOut = 0
 	}
+	if cur, _, ok := a.SelectedSegment(); ok {
+		if cur.Speed == sp && cur.Rotation == rot && cur.Mirror == mirror &&
+			math.Abs(cur.Volume-vol) < 1e-6 && math.Abs(cur.FadeIn-fadeIn) < 1e-6 && math.Abs(cur.FadeOut-fadeOut) < 1e-6 {
+			return
+		}
+	}
+	a.pushUndoTag("settings")
 	a.updateSelectedSegment(func(seg *media.ClipSegment) {
 		seg.Speed = sp
 		seg.Rotation = rot
@@ -902,6 +1338,9 @@ func (a *AppState) SetSelectedCrop(crop media.CropRect) {
 }
 
 func (a *AppState) ResetCrop() {
+	if seg, _, ok := a.SelectedSegment(); ok && !seg.Crop.IsFull() {
+		a.pushUndo()
+	}
 	a.CropAspectIdx.Set(0)
 	a.SetSelectedCrop(media.FullCrop())
 	a.StatusText.Set("已重置当前片段裁剪选区。")
@@ -949,6 +1388,7 @@ func (a *AppState) ApplyAspectPreset(idx int) {
 		h = 1.0
 		w = target / srcAspect
 	}
+	a.pushUndo()
 	if idx == 1 {
 		a.SetSelectedCrop(media.FullCrop())
 		return
@@ -964,6 +1404,7 @@ func (a *AppState) AddSegment() {
 	if info == nil || len(segs) >= 100 {
 		return
 	}
+	a.pushUndo()
 	start := clampF(a.Playhead.Peek(), 0, math.Max(0, info.Duration-0.04))
 	a.nextSegmentID++
 	seg := media.NewSegment(a.nextSegmentID, fmt.Sprintf("片段 %d", len(segs)+1), start, info.Duration)
@@ -985,6 +1426,7 @@ func (a *AppState) DuplicateSegment() {
 	if !ok || len(segs) >= 100 {
 		return
 	}
+	a.pushUndo()
 	a.nextSegmentID++
 	cp := seg.Clone(a.nextSegmentID, seg.Start, seg.End, fmt.Sprintf("片段 %d", len(segs)+1))
 	next := make([]media.ClipSegment, 0, len(segs)+1)
@@ -1015,6 +1457,7 @@ func (a *AppState) RemoveSelectedSegment() {
 	if !ok || len(segs) <= 1 {
 		return
 	}
+	a.pushUndo()
 	next := make([]media.ClipSegment, 0, len(segs)-1)
 	next = append(next, segs[:idx]...)
 	next = append(next, segs[idx+1:]...)
@@ -1033,6 +1476,7 @@ func (a *AppState) MoveSelectedSegment(delta int) {
 	if !ok || target < 0 || target >= len(segs) {
 		return
 	}
+	a.pushUndo()
 	next := make([]media.ClipSegment, len(segs))
 	copy(next, segs)
 	next[idx], next[target] = next[target], next[idx]
@@ -1087,6 +1531,7 @@ func (a *AppState) applySplitRanges(ranges []media.TimeRange) {
 	if !ok || len(ranges) < 2 {
 		return
 	}
+	a.pushUndo()
 	additions := make([]media.ClipSegment, 0, len(ranges))
 	for i, r := range ranges {
 		a.nextSegmentID++
@@ -1098,6 +1543,44 @@ func (a *AppState) applySplitRanges(ranges []media.TimeRange) {
 	next = append(next, segs[idx+1:]...)
 	a.Segments.Set(next)
 	a.SelectSegment(additions[0].ID)
+}
+
+func (a *AppState) loadWaveformAsync(path string) {
+	a.cancelField(&a.waveformCancel)
+	ctx, cancel := context.WithCancel(context.Background())
+	a.setCancel(&a.waveformCancel, cancel)
+
+	go func() {
+		peaks, err := media.ExtractWaveform(ctx, path, 480)
+		if err != nil || ctx.Err() != nil || len(peaks) == 0 {
+			return
+		}
+		a.post(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			a.Waveform.Set(peaks)
+		})
+	}()
+}
+
+func (a *AppState) loadKeyframesAsync(path string) {
+	a.cancelField(&a.keyframeCancel)
+	ctx, cancel := context.WithCancel(context.Background())
+	a.setCancel(&a.keyframeCancel, cancel)
+
+	go func() {
+		kfs, err := media.ListKeyframes(ctx, path)
+		if err != nil || ctx.Err() != nil || len(kfs) == 0 {
+			return
+		}
+		a.post(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			a.Keyframes.Set(kfs)
+		})
+	}()
 }
 
 func (a *AppState) scheduleStartEndThumbs(start, end float64) {
@@ -1346,8 +1829,12 @@ func (a *AppState) ExportSegments() {
 	}
 	path := a.InputPath.Peek()
 	info := a.VideoInfo.Peek()
-	segs := a.Segments.Peek()
-	if path == "" || info == nil || len(segs) == 0 {
+	if path == "" || info == nil || len(a.Segments.Peek()) == 0 {
+		return
+	}
+	segs := a.EffectiveExportSegments()
+	if len(segs) == 0 {
+		a.StatusText.Set("反选后没有剩余可导出的片段。")
 		return
 	}
 	for _, seg := range segs {
@@ -1361,6 +1848,7 @@ func (a *AppState) ExportSegments() {
 		format = "mp4"
 	}
 	fastCopy := a.ExportMode.Peek() == "快速复制"
+	mergeOut := a.ExportLayout.Peek() == "合并导出"
 	if fastCopy {
 		for _, seg := range segs {
 			if seg.HasCopyConflicts() && !media.CanLosslessRotate(*info, seg, format, media.ExportOptions{}) {
@@ -1398,26 +1886,48 @@ func (a *AppState) ExportSegments() {
 		}
 		stem := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 		total := len(segsCopy)
+
+		var mergeWork string
+		var mergedOutPath string
 		outPaths := make([]string, total)
-		used := make(map[string]bool, total)
-		for i := range segsCopy {
-			baseName := fmt.Sprintf("%s_%03d.%s", stem, i+1, format)
-			cand := media.UniquePath(outDir, baseName)
-			if used[cand] {
-				ext := filepath.Ext(baseName)
-				sStem := strings.TrimSuffix(baseName, ext)
-				for n := 2; ; n++ {
-					try := filepath.Join(outDir, fmt.Sprintf("%s_%d%s", sStem, n, ext))
-					if !used[try] {
-						if _, err := os.Stat(try); errors.Is(err, os.ErrNotExist) {
-							cand = try
-							break
+
+		if mergeOut {
+			mergedOutPath = media.UniquePath(outDir, fmt.Sprintf("%s_merged.%s", stem, format))
+			if total == 1 {
+				outPaths[0] = mergedOutPath
+			} else {
+				var err error
+				mergeWork, err = os.MkdirTemp("", "acaycut-merge-*")
+				if err != nil {
+					a.post(func() { a.StatusText.Set(err.Error()) })
+					return
+				}
+				defer os.RemoveAll(mergeWork)
+				for i := range segsCopy {
+					outPaths[i] = filepath.Join(mergeWork, fmt.Sprintf("part_%03d.%s", i, format))
+				}
+			}
+		} else {
+			used := make(map[string]bool, total)
+			for i := range segsCopy {
+				baseName := fmt.Sprintf("%s_%03d.%s", stem, i+1, format)
+				cand := media.UniquePath(outDir, baseName)
+				if used[cand] {
+					ext := filepath.Ext(baseName)
+					sStem := strings.TrimSuffix(baseName, ext)
+					for n := 2; ; n++ {
+						try := filepath.Join(outDir, fmt.Sprintf("%s_%d%s", sStem, n, ext))
+						if !used[try] {
+							if _, err := os.Stat(try); errors.Is(err, os.ErrNotExist) {
+								cand = try
+								break
+							}
 						}
 					}
 				}
+				used[cand] = true
+				outPaths[i] = cand
 			}
-			used[cand] = true
-			outPaths[i] = cand
 		}
 
 		workers := 1
@@ -1444,6 +1954,11 @@ func (a *AppState) ExportSegments() {
 		var errOnce sync.Once
 		var lastOut string
 
+		partWeight := 1.0
+		if mergeOut && total > 1 {
+			partWeight = 0.88
+		}
+
 		sem := make(chan struct{}, workers)
 		var wg sync.WaitGroup
 
@@ -1457,11 +1972,16 @@ func (a *AppState) ExportSegments() {
 					return
 				}
 				outPath := outPaths[idx]
-				partialPath := filepath.Join(outDir, fmt.Sprintf(".acaycut-%d-%d.%s", time.Now().UnixNano(), idx, format))
+				destDir := filepath.Dir(outPath)
+				partialPath := filepath.Join(destDir, fmt.Sprintf(".acaycut-%d-%d.%s", time.Now().UnixNano(), idx, format))
+				displayTarget := outPath
+				if mergeOut {
+					displayTarget = mergedOutPath
+				}
 				a.post(func() {
 					done := int(atomic.LoadInt64(&doneCount))
 					a.exportTitle.Set(fmt.Sprintf("正在导出 %d / %d · %s", min(done+1, total), total, seg.Name))
-					a.exportTarget.Set(outPath)
+					a.exportTarget.Set(displayTarget)
 				})
 				var videoBitrateKbps *float64
 				if !seg.Crop.IsFull() {
@@ -1487,7 +2007,7 @@ func (a *AppState) ExportSegments() {
 						for _, v := range progressPerSeg {
 							sum += v
 						}
-						overall := sum / float64(total)
+						overall := (sum / float64(total)) * partWeight
 						progMu.Unlock()
 						a.post(func() { a.ExportProgress.Set(overall) })
 					},
@@ -1516,11 +2036,13 @@ func (a *AppState) ExportSegments() {
 				for _, v := range progressPerSeg {
 					sum += v
 				}
-				overall := sum / float64(total)
+				overall := (sum / float64(total)) * partWeight
 				progMu.Unlock()
 				a.post(func() {
 					a.ExportProgress.Set(overall)
-					a.lastExportPath.Set(outPath)
+					if !mergeOut {
+						a.lastExportPath.Set(outPath)
+					}
 				})
 			}(i, seg)
 		}
@@ -1540,11 +2062,47 @@ func (a *AppState) ExportSegments() {
 			a.post(func() { a.StatusText.Set("导出已取消。源视频保持不变。") })
 			return
 		}
+
+		if mergeOut && total > 1 {
+			totalOutDur := 0.0
+			for _, seg := range segsCopy {
+				totalOutDur += seg.OutputDuration()
+			}
+			a.post(func() {
+				a.exportTitle.Set(fmt.Sprintf("正在合并 %d 个片段…", total))
+				a.exportTarget.Set(mergedOutPath)
+			})
+			partialMerged := filepath.Join(outDir, fmt.Sprintf(".acaycut-merged-%d.%s", time.Now().UnixNano(), format))
+			if err := media.ConcatFiles(jobCtx, outPaths, partialMerged, format, totalOutDur, func(p float64) {
+				a.post(func() { a.ExportProgress.Set(partWeight + p*(1-partWeight)) })
+			}); err != nil {
+				_ = os.Remove(partialMerged)
+				a.post(func() {
+					if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+						a.StatusText.Set("导出已取消。源视频保持不变。")
+					} else {
+						a.StatusText.Set(err.Error())
+					}
+				})
+				return
+			}
+			if err := os.Rename(partialMerged, mergedOutPath); err != nil {
+				_ = os.Remove(partialMerged)
+				a.post(func() { a.StatusText.Set(err.Error()) })
+				return
+			}
+			lastOut = mergedOutPath
+		}
+
 		a.post(func() {
 			if lastOut != "" {
 				a.lastExportPath.Set(lastOut)
 			}
-			a.StatusText.Set(fmt.Sprintf("导出完成，共保存 %d 个片段到 %s。", total, outDir))
+			if mergeOut {
+				a.StatusText.Set(fmt.Sprintf("合并导出完成，已保存为 %s。", filepath.Base(mergedOutPath)))
+			} else {
+				a.StatusText.Set(fmt.Sprintf("导出完成，共保存 %d 个片段到 %s。", total, outDir))
+			}
 		})
 	}()
 }

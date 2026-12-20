@@ -6,9 +6,101 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 )
+
+func ListKeyframes(ctx context.Context, input string) ([]float64, error) {
+	ffprobe, err := Resolve("ffprobe")
+	if err != nil {
+		return nil, err
+	}
+	out, err := runStdout(ctx, ffprobe,
+		"-v", "error",
+		"-select_streams", "v:0",
+		"-skip_frame", "nokey",
+		"-show_entries", "packet=pts_time,dts_time,flags",
+		"-of", "csv=p=0",
+		input,
+	)
+	if err != nil {
+		return nil, err
+	}
+	lines := strings.Split(out, "\n")
+	kfs := make([]float64, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, ",")
+		if len(parts) < 3 || !strings.Contains(parts[2], "K") {
+			continue
+		}
+		tsStr := strings.TrimSpace(parts[0])
+		if tsStr == "" || tsStr == "N/A" {
+			tsStr = strings.TrimSpace(parts[1])
+		}
+		ts, parseErr := strconv.ParseFloat(tsStr, 64)
+		if parseErr != nil || math.IsNaN(ts) || math.IsInf(ts, 0) || ts < 0 {
+			continue
+		}
+		kfs = append(kfs, ts)
+	}
+	if len(kfs) == 0 {
+		return nil, nil
+	}
+	sort.Float64s(kfs)
+	dedup := kfs[:0]
+	for _, ts := range kfs {
+		if len(dedup) == 0 || ts-dedup[len(dedup)-1] > 0.005 {
+			dedup = append(dedup, ts)
+		}
+	}
+	return dedup, nil
+}
+
+func ConcatFiles(ctx context.Context, inputs []string, destination, format string, totalDuration float64, progress func(float64)) error {
+	if len(inputs) == 0 {
+		return fmt.Errorf("没有可合并的视频片段。")
+	}
+	ffmpeg, err := Resolve("ffmpeg")
+	if err != nil {
+		return err
+	}
+	work, err := os.MkdirTemp("", "acaycut-concat-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+
+	var sb strings.Builder
+	for _, p := range inputs {
+		sb.WriteString("file '")
+		sb.WriteString(escapeConcatPath(p))
+		sb.WriteString("'\n")
+	}
+	listPath := filepath.Join(work, "concat.txt")
+	if err := os.WriteFile(listPath, []byte(sb.String()), 0o600); err != nil {
+		return err
+	}
+
+	args := []string{
+		"-hide_banner", "-nostdin", "-y", "-ignore_unknown",
+		"-f", "concat", "-safe", "0",
+		"-i", listPath,
+		"-map", "0",
+		"-c", "copy",
+		"-max_muxing_queue_size", "4096",
+		"-avoid_negative_ts", "make_zero",
+	}
+	if format == "mp4" || format == "mov" {
+		args = append(args, "-movflags", "+faststart")
+	}
+	args = append(args, "-progress", "pipe:1", destination)
+	return runProgress(ctx, ffmpeg, args, math.Max(0.1, totalDuration), progress)
+}
 
 func FindNextKeyframe(ctx context.Context, input string, fromSeconds, maxScanSeconds float64) (atOrBefore float64, hasAt bool, nextKF float64, hasNext bool, err error) {
 	ffprobe, err := Resolve("ffprobe")

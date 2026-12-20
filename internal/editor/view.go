@@ -16,6 +16,7 @@ import (
 
 var (
 	exportModeOptions    = []string{"快速复制", "精确导出"}
+	exportLayoutOptions  = []string{"分别导出", "合并导出"}
 	exportQualityOptions = []string{"高画质", "均衡", "更小体积"}
 )
 
@@ -32,40 +33,97 @@ func (a *AppState) View() {
 	c.SetThemes(&light, &dark)
 	c.SetTooltipStyle(styleTooltip)
 
+	notTyping := func() bool { return !c.FocusTakesText() }
+
 	ui.Shortcut(ui.Cmd, ui.KeyO, a.OpenVideoDialog)
+	ui.Shortcut(ui.Cmd, ui.KeyZ, func() {
+		if notTyping() && (a.Mode.Peek() == ModeEdit || a.Mode.Peek() == ModeCrop) {
+			a.Undo()
+		}
+	})
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ, func() {
+		if notTyping() && (a.Mode.Peek() == ModeEdit || a.Mode.Peek() == ModeCrop) {
+			a.Redo()
+		}
+	})
+	ui.Shortcut(ui.Ctrl, ui.KeyY, func() {
+		if notTyping() && (a.Mode.Peek() == ModeEdit || a.Mode.Peek() == ModeCrop) {
+			a.Redo()
+		}
+	})
 	ui.Shortcut(ui.Cmd, ui.KeyD, func() {
-		if a.Mode.Peek() == ModeEdit {
+		if notTyping() && a.Mode.Peek() == ModeEdit {
 			a.DuplicateSegment()
 		}
 	})
 	ui.Shortcut(0, ui.KeySpace, func() {
-		if a.Mode.Peek() == ModeEdit || a.Mode.Peek() == ModeCrop {
+		if notTyping() && (a.Mode.Peek() == ModeEdit || a.Mode.Peek() == ModeCrop) {
 			a.TogglePlayback()
 		}
 	})
 	ui.Shortcut(0, ui.KeyLeft, func() {
-		if a.Mode.Peek() == ModeEdit {
+		if notTyping() && a.Mode.Peek() == ModeEdit {
 			a.StepFrame(false)
 		}
 	})
 	ui.Shortcut(0, ui.KeyRight, func() {
-		if a.Mode.Peek() == ModeEdit {
+		if notTyping() && a.Mode.Peek() == ModeEdit {
 			a.StepFrame(true)
 		}
 	})
+	ui.Shortcut(ui.Alt, ui.KeyLeft, func() {
+		if notTyping() && (a.Mode.Peek() == ModeEdit || a.Mode.Peek() == ModeCrop) {
+			a.JumpKeyframe(false)
+		}
+	})
+	ui.Shortcut(ui.Alt, ui.KeyRight, func() {
+		if notTyping() && (a.Mode.Peek() == ModeEdit || a.Mode.Peek() == ModeCrop) {
+			a.JumpKeyframe(true)
+		}
+	})
+	ui.Shortcut(0, ui.KeyJ, func() {
+		if notTyping() && (a.Mode.Peek() == ModeEdit || a.Mode.Peek() == ModeCrop) {
+			a.ShuttleBackward()
+		}
+	})
+	ui.Shortcut(0, ui.KeyK, func() {
+		if notTyping() && (a.Mode.Peek() == ModeEdit || a.Mode.Peek() == ModeCrop) {
+			a.ShuttlePause()
+		}
+	})
+	ui.Shortcut(0, ui.KeyL, func() {
+		if notTyping() && (a.Mode.Peek() == ModeEdit || a.Mode.Peek() == ModeCrop) {
+			a.ShuttleForward()
+		}
+	})
 	ui.Shortcut(0, ui.KeyS, func() {
-		if a.Mode.Peek() == ModeEdit {
+		if notTyping() && a.Mode.Peek() == ModeEdit {
+			a.SplitAtPlayhead()
+		}
+	})
+	ui.Shortcut(0, ui.KeyB, func() {
+		if notTyping() && a.Mode.Peek() == ModeEdit {
 			a.SplitAtPlayhead()
 		}
 	})
 	ui.Shortcut(0, ui.KeyI, func() {
-		if a.Mode.Peek() == ModeEdit {
+		if notTyping() && a.Mode.Peek() == ModeEdit {
 			a.SetSegmentStartAtPlayhead()
 		}
 	})
 	ui.Shortcut(0, ui.KeyO, func() {
-		if a.Mode.Peek() == ModeEdit {
+		if notTyping() && a.Mode.Peek() == ModeEdit {
 			a.SetSegmentEndAtPlayhead()
+		}
+	})
+	ui.Shortcut(0, ui.KeyBackspace, func() {
+		if notTyping() && a.Mode.Peek() == ModeEdit {
+			a.RemoveSelectedSegment()
+		}
+	})
+	ui.Shortcut(0, ui.KeyDelete, func() {
+		if notTyping() && a.Mode.Peek() == ModeEdit {
+			a.RemoveSelectedSegment()
 		}
 	})
 
@@ -161,7 +219,21 @@ func (a *AppState) renderHeader() {
 			}
 		})
 
-		ui.Row().Style(s.Grow(1), s.Justify(s.End), s.Align(s.Center), s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Grow(1), s.Justify(s.End), s.Align(s.Center), s.Gap(6)).Children(func() {
+			ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				ui.Button("").Label("撤销").Tooltip("撤销 (Cmd/Ctrl+Z)").
+					Disabled(func() bool { return !a.CanUndo.Get() }).
+					Style(styleIconBtn, s.Width(28), s.Height(28)).
+					OnClick(a.Undo).
+					Children(func() { ui.Icon(iconUndo).Style(s.Width(15), s.Height(15)) })
+
+				ui.Button("").Label("重做").Tooltip("重做 (Shift+Cmd/Ctrl+Z)").
+					Disabled(func() bool { return !a.CanRedo.Get() }).
+					Style(styleIconBtn, s.Width(28), s.Height(28)).
+					OnClick(a.Redo).
+					Children(func() { ui.Icon(iconRedo).Style(s.Width(15), s.Height(15)) })
+			})
+
 			ui.Button("").
 				Label("GPU 硬件加速").
 				Tooltip(func() string {
@@ -383,18 +455,22 @@ func (a *AppState) renderFooter() {
 				}, func() {
 					ui.Select(a.ExportMode, exportModeOptions).Label("导出方式").
 						Disabled(func() bool { return !hasVideo() }).
-						Style(s.Width(112))
+						Style(s.Width(104))
+
+					ui.Select(a.ExportLayout, exportLayoutOptions).Label("导出结构").
+						Disabled(func() bool { return !hasVideo() }).
+						Style(s.Width(104))
 
 					ui.Select(a.ExportFormat, containerOptions).Label("输出格式").
 						Disabled(func() bool { return !hasVideo() }).
-						Style(s.Width(82))
+						Style(s.Width(80))
 
 					ui.Select(a.ExportQuality, exportQualityOptions).Label("导出画质").
 						Disabled(func() bool {
 							if !hasVideo() || a.ExportMode.Get() == "快速复制" {
 								return true
 							}
-							segs := a.Segments.Get()
+							segs := a.EffectiveExportSegmentsTracked()
 							if len(segs) > 0 {
 								allCropped := true
 								for _, seg := range segs {
@@ -409,14 +485,20 @@ func (a *AppState) renderFooter() {
 							}
 							return false
 						}).
-						Style(s.Width(104))
+						Style(s.Width(96))
 
-					ui.PrimaryButton("").Label("导出全部片段").
-						Disabled(func() bool { return !hasVideo() || len(a.Segments.Get()) == 0 }).
+					exportLabel := func() string {
+						if a.ExportLayout.Get() == "合并导出" {
+							return "合并导出"
+						}
+						return "导出全部片段"
+					}
+					ui.PrimaryButton("").Label(exportLabel).
+						Disabled(func() bool { return !hasVideo() || len(a.EffectiveExportSegmentsTracked()) == 0 }).
 						Style(stylePrimaryCTA).
 						OnClick(a.ExportSegments).
 						Children(func() {
-							ui.Text("导出全部片段").Style(s.NoWrap(true))
+							ui.Text(exportLabel).Style(s.NoWrap(true))
 							ui.Icon(iconExport).Style(s.Width(14), s.Height(14))
 						})
 				})
