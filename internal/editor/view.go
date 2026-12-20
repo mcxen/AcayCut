@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -85,6 +86,9 @@ func (a *AppState) View() {
 }
 
 func (a *AppState) renderHeader() {
+	c := ui.Current()
+	bar := c.TitleBar()
+
 	tabs := []struct {
 		mode  Mode
 		label string
@@ -96,15 +100,35 @@ func (a *AppState) renderHeader() {
 		{ModeSlim, "瘦身", iconSlim},
 	}
 
-	ui.Row().Style(styleHeader).Children(func() {
+	ui.Row().DragWindow().Style(styleHeader, s.Dynamic(func() s.Attr {
+		b := bar.Get()
+		leftPad := float32(16)
+		if b.Left > 0 {
+			leftPad = b.Left + 12
+		}
+		rightPad := float32(16)
+		if b.Right > 0 {
+			rightPad = b.Right + 12
+		} else if runtime.GOOS == "windows" {
+			rightPad = 10
+		}
+		h := float32(56)
+		if b.Height > h {
+			h = b.Height
+		}
+		return s.Of(
+			s.Height(h),
+			s.Padding(0, rightPad, 0, leftPad),
+		)
+	})).Children(func() {
 		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Box().Style(
-				s.Width(30), s.Height(30), s.Radius(8),
+				s.Width(28), s.Height(28), s.Radius(8),
 				s.Background(s.Palette.Accent),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.NoShrink(true),
 			).Children(func() {
-				ui.Icon(iconAppLogo).Style(s.Width(17), s.Height(17), s.TextColor(s.Palette.AccentText))
+				ui.Icon(iconAppLogo).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.AccentText))
 			})
 
 			ui.Text("AcayCut").Style(s.FontSize(15), s.FontWeight(s.Bold), s.NoWrap(true))
@@ -138,6 +162,41 @@ func (a *AppState) renderHeader() {
 		})
 
 		ui.Row().Style(s.Grow(1), s.Justify(s.End), s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Button("").
+				Label("GPU 硬件加速").
+				Tooltip(func() string {
+					g := a.GPUInfo.Get()
+					if !g.Available() {
+						return "未检测到可用 GPU 硬件编码器，使用 CPU 编码"
+					}
+					if a.UseGPU.Get() {
+						return "GPU 硬件加速已开启 · " + g.Summary()
+					}
+					return "GPU 硬件加速已关闭（点击开启 · " + g.Summary() + "）"
+				}).
+				Disabled(func() bool { return !a.GPUInfo.Get().Available() || a.ExportRunning.Get() || a.SlimRunning.Get() }).
+				Style(
+					stylePillButton,
+					s.Padding(5, 11),
+					s.Gap(5),
+					s.When(func() bool { return a.GPUInfo.Get().Available() && a.UseGPU.Get() }, s.Of(
+						s.Background(colorRowActive),
+						s.BorderColor(s.Palette.Accent),
+						s.TextColor(s.Palette.Accent),
+					)),
+				).
+				OnClick(a.ToggleGPU).
+				Children(func() {
+					ui.Icon(iconBolt).Style(s.Width(13), s.Height(13))
+					ui.Text(func() string {
+						g := a.GPUInfo.Get()
+						if !g.Available() || !a.UseGPU.Get() {
+							return "CPU"
+						}
+						return "GPU · " + g.Name
+					}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.NoWrap(true))
+				})
+
 			ui.Button("").Label("打开视频").Tooltip("打开视频 (Cmd/Ctrl+O)").
 				Style(stylePillButton, s.Padding(6, 14)).
 				OnClick(a.OpenVideoDialog).
@@ -145,6 +204,45 @@ func (a *AppState) renderHeader() {
 					ui.Icon(iconFolderOpen).Style(s.Width(14), s.Height(14))
 					ui.Text("打开视频").Style(s.NoWrap(true))
 				})
+
+			if runtime.GOOS == "windows" {
+				ui.Box().Style(s.Width(1), s.Height(18), s.Background(s.Palette.Border), s.Margin(0, 2))
+				ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					ui.Button("").Label("最小化").Tooltip("最小化").
+						Style(styleWinCtrlBtn).
+						OnClick(a.MinimizeWindow).
+						Children(func() { ui.Icon(iconWinMin).Style(s.Width(13), s.Height(13)) })
+
+					ui.Button("").
+						Label(func() string {
+							if a.WindowMaximized.Get() {
+								return "还原"
+							}
+							return "最大化"
+						}).
+						Tooltip(func() string {
+							if a.WindowMaximized.Get() {
+								return "还原"
+							}
+							return "最大化"
+						}).
+						MaximizeButton().
+						Style(styleWinCtrlBtn).
+						OnClick(a.ToggleMaximizeWindow).
+						Children(func() {
+							ui.Show(a.WindowMaximized, func() {
+								ui.Icon(iconWinRestore).Style(s.Width(13), s.Height(13))
+							}, func() {
+								ui.Icon(iconWinMax).Style(s.Width(13), s.Height(13))
+							})
+						})
+
+					ui.Button("").Label("关闭").Tooltip("关闭").
+						Style(styleWinCloseBtn).
+						OnClick(a.CloseWindow).
+						Children(func() { ui.Icon(iconWinClose).Style(s.Width(13), s.Height(13)) })
+				})
+			}
 		})
 	})
 }
@@ -234,8 +332,8 @@ func (a *AppState) renderStaticPreviewPane() {
 func (a *AppState) renderFooter() {
 	hasVideo := func() bool { return a.VideoInfo.Get() != nil }
 
-	ui.Column().Style(styleFooter).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+	ui.Row().Style(styleFooter).Children(func() {
+		ui.Show(a.ExportRunning, a.renderExportProgress, func() {
 			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(10), s.Align(s.Center)).Children(func() {
 				ui.Button("").Label("导出位置").Tooltip("选择导出目录").
 					Style(stylePillButton).
@@ -244,6 +342,12 @@ func (a *AppState) renderFooter() {
 						ui.Icon(iconFolderOpen).Style(s.Width(13), s.Height(13))
 						ui.Text("导出位置…").Style(s.NoWrap(true))
 					})
+
+				ui.Show(func() bool { return a.lastExportPath.Get() != "" }, func() {
+					ui.Button("定位文件").Tooltip(func() string {
+						return "在文件夹中显示最近导出的文件\n" + a.lastExportPath.Get()
+					}).Style(stylePillButton, s.NoShrink(true)).OnClick(a.revealExport)
+				})
 
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
 					ui.Text(func() string {
@@ -267,7 +371,7 @@ func (a *AppState) renderFooter() {
 								return st
 							}
 							return a.OutputDirectory.Get()
-						}).Style(styleMutedSmall, s.SingleLine(true))
+						}).Tooltip(a.StatusText).Style(styleMutedSmall, s.SingleLine(true))
 					})
 				})
 			})
@@ -278,30 +382,37 @@ func (a *AppState) renderFooter() {
 					return m == ModeEdit || m == ModeCrop
 				}, func() {
 					ui.Select(a.ExportMode, exportModeOptions).Label("导出方式").
-						Disabled(func() bool { return !hasVideo() || a.ExportRunning.Get() }).
+						Disabled(func() bool { return !hasVideo() }).
 						Style(s.Width(112))
 
 					ui.Select(a.ExportFormat, containerOptions).Label("输出格式").
-						Disabled(func() bool { return !hasVideo() || a.ExportRunning.Get() }).
+						Disabled(func() bool { return !hasVideo() }).
 						Style(s.Width(82))
 
 					ui.Select(a.ExportQuality, exportQualityOptions).Label("导出画质").
 						Disabled(func() bool {
-							return !hasVideo() || a.ExportRunning.Get() || a.ExportMode.Get() == "快速复制"
+							if !hasVideo() || a.ExportMode.Get() == "快速复制" {
+								return true
+							}
+							segs := a.Segments.Get()
+							if len(segs) > 0 {
+								allCropped := true
+								for _, seg := range segs {
+									if seg.Crop.IsFull() {
+										allCropped = false
+										break
+									}
+								}
+								if allCropped {
+									return true
+								}
+							}
+							return false
 						}).
 						Style(s.Width(104))
-				})
 
-				ui.Show(a.ExportRunning, func() {
-					ui.Button("取消").Style(stylePillButton).OnClick(a.CancelActiveJobs)
-				})
-
-				ui.Show(func() bool {
-					m := a.Mode.Get()
-					return m == ModeEdit || m == ModeCrop
-				}, func() {
 					ui.PrimaryButton("").Label("导出全部片段").
-						Disabled(func() bool { return !hasVideo() || a.ExportRunning.Get() || len(a.Segments.Get()) == 0 }).
+						Disabled(func() bool { return !hasVideo() || len(a.Segments.Get()) == 0 }).
 						Style(stylePrimaryCTA).
 						OnClick(a.ExportSegments).
 						Children(func() {
@@ -311,11 +422,64 @@ func (a *AppState) renderFooter() {
 				})
 			})
 		})
-
-		ui.Show(a.ExportRunning, func() {
-			ui.ProgressBar(a.ExportProgress).Label("导出进度").Style(s.Height(5), s.Radius(3))
-		})
 	})
+}
+
+func (a *AppState) renderExportProgress() {
+	sweep := ui.AnimateTo(func() float32 {
+		return float32(a.ExportProgress.Get())
+	}, ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.Linear})
+
+	ring := ui.ProgressBar(a.ExportProgress).Label("导出进度").
+		Style(styleExportRing).
+		Draw(func(painter *ui.Painter, bounds ui.Rect) {
+			const stroke = 3.5
+			centerX, centerY := bounds.X+bounds.W/2, bounds.Y+bounds.H/2
+			radius := (min(bounds.W, bounds.H)-stroke)/2 - 1
+			var circle ui.Path
+			circle.Circle(centerX, centerY, radius)
+			painter.StrokePath(&circle, stroke, s.Palette.Accent.Alpha(0.16))
+			painter.Transform(ui.Rotation(-90).Around(centerX, centerY), func() {
+				painter.StrokePath(circle.Trim(0, sweep.Peek()), stroke, s.Palette.Accent)
+			})
+		})
+	ui.Effect(func() {
+		sweep.Get()
+		ring.Repaint()
+	})
+	ring.Children(func() {
+		ui.Text(func() string {
+			return fmt.Sprintf("%d%%", int(a.ExportProgress.Get()*100))
+		}).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.NoWrap(true))
+	})
+
+	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+		ui.Text(func() string {
+			if a.exportCancelling.Get() {
+				return "正在取消导出…"
+			}
+			if a.ExportProgress.Get() >= 1 {
+				return "正在保存文件…"
+			}
+			return a.exportTitle.Get()
+		}).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.SingleLine(true))
+		ui.Text(a.exportTarget).Tooltip(a.exportTarget).Style(styleMutedSmall, s.SingleLine(true))
+	})
+
+	cancelLabel := func() string {
+		if a.exportCancelling.Get() {
+			return "取消中…"
+		}
+		return "取消导出"
+	}
+	ui.Button("").Label(cancelLabel).Tooltip("停止当前导出，保留源视频和已保存的片段").
+		Disabled(a.exportCancelling).
+		Style(styleCancelExport).
+		OnClick(a.cancelExport).
+		Children(func() {
+			ui.Icon(iconStop).Style(s.Width(15), s.Height(15))
+			ui.Text(cancelLabel).Style(s.NoWrap(true))
+		})
 }
 
 func formatSegmentSummary(seg media.ClipSegment, info media.VideoInfo) string {

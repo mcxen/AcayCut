@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -57,6 +58,9 @@ type AppState struct {
 	VideoInfo       *ui.Signal[*media.VideoInfo]
 	StatusText      *ui.Signal[string]
 	FileDragOver    *ui.Signal[bool]
+	WindowMaximized *ui.Signal[bool]
+	GPUInfo         *ui.Signal[media.GPUInfo]
+	UseGPU          *ui.Signal[bool]
 
 	NativePlayer    *ui.Signal[*ui.VideoPlayer]
 	UseNativePlayer *ui.Signal[bool]
@@ -116,18 +120,23 @@ type AppState struct {
 	SlimRunning  *ui.Signal[bool]
 	SlimProgress *ui.Signal[float64]
 
-	ExportRunning  *ui.Signal[bool]
-	ExportProgress *ui.Signal[float64]
+	ExportRunning    *ui.Signal[bool]
+	ExportProgress   *ui.Signal[float64]
+	exportTitle      *ui.Signal[string]
+	exportTarget     *ui.Signal[string]
+	exportCancelling *ui.Signal[bool]
+	lastExportPath   *ui.Signal[string]
 
-	mu              sync.Mutex
-	loadCancel      context.CancelFunc
-	frameCancel     context.CancelFunc
-	filmstripCancel context.CancelFunc
-	thumbCancel     context.CancelFunc
-	playCancel      context.CancelFunc
-	exportCancel    context.CancelFunc
-	slimCancel      context.CancelFunc
-	tickCancel      func()
+	mu                  sync.Mutex
+	loadCancel          context.CancelFunc
+	frameCancel         context.CancelFunc
+	filmstripCancel     context.CancelFunc
+	thumbCancel         context.CancelFunc
+	playCancel          context.CancelFunc
+	exportCancel        context.CancelFunc
+	slimCancel          context.CancelFunc
+	tickCancel          func()
+	thumbDebounceCancel func()
 }
 
 func NewAppState(win *mygo.Window) *AppState {
@@ -139,6 +148,9 @@ func NewAppState(win *mygo.Window) *AppState {
 		VideoInfo:       ui.NewSignalFunc[*media.VideoInfo](nil, nil),
 		StatusText:      ui.NewSignal(""),
 		FileDragOver:    ui.NewSignal(false),
+		WindowMaximized: ui.NewSignal(false),
+		GPUInfo:         ui.NewSignal(media.GPUInfo{Backend: media.GPUNone, Name: "CPU"}),
+		UseGPU:          ui.NewSignal(false),
 
 		NativePlayer:    ui.NewSignalFunc[*ui.VideoPlayer](nil, nil),
 		UseNativePlayer: ui.NewSignal(false),
@@ -196,15 +208,33 @@ func NewAppState(win *mygo.Window) *AppState {
 		SlimRunning:  ui.NewSignal(false),
 		SlimProgress: ui.NewSignal(0.0),
 
-		ExportRunning:  ui.NewSignal(false),
-		ExportProgress: ui.NewSignal(0.0),
+		ExportRunning:    ui.NewSignal(false),
+		ExportProgress:   ui.NewSignal(0.0),
+		exportTitle:      ui.NewSignal(""),
+		exportTarget:     ui.NewSignal(""),
+		exportCancelling: ui.NewSignal(false),
+		lastExportPath:   ui.NewSignal(""),
 	}
 	return a
 }
 
 func (a *AppState) AttachContext(c *ui.Context) {
 	a.ctx = c
-	ui.OnCleanup(a.Dispose)
+	var offMax, offUnmax func()
+	if a.win != nil {
+		a.WindowMaximized.Set(a.win.IsMaximized())
+		offMax = a.win.OnMaximize(func() { a.post(func() { a.WindowMaximized.Set(true) }) })
+		offUnmax = a.win.OnUnmaximize(func() { a.post(func() { a.WindowMaximized.Set(false) }) })
+	}
+	ui.OnCleanup(func() {
+		if offMax != nil {
+			offMax()
+		}
+		if offUnmax != nil {
+			offUnmax()
+		}
+		a.Dispose()
+	})
 
 	ui.Watch(func() error {
 		p := a.NativePlayer.Get()
@@ -219,6 +249,51 @@ func (a *AppState) AttachContext(c *ui.Context) {
 			a.Seek(a.Playhead.Peek())
 		}
 	})
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		detected := media.DetectGPU(ctx)
+		a.post(func() {
+			a.GPUInfo.Set(detected)
+			a.UseGPU.Set(detected.Available())
+		})
+	}()
+}
+
+func (a *AppState) ToggleGPU() {
+	if !a.GPUInfo.Peek().Available() {
+		return
+	}
+	a.UseGPU.Set(!a.UseGPU.Peek())
+	if a.SlimPlan.Peek() != nil {
+		a.InvalidateSlimPlan()
+	}
+}
+
+func (a *AppState) MinimizeWindow() {
+	if a.win != nil {
+		a.win.Minimize()
+	}
+}
+
+func (a *AppState) ToggleMaximizeWindow() {
+	if a.win == nil {
+		return
+	}
+	if a.win.IsMaximized() {
+		a.win.Unmaximize()
+		a.WindowMaximized.Set(false)
+	} else {
+		a.win.Maximize()
+		a.WindowMaximized.Set(true)
+	}
+}
+
+func (a *AppState) CloseWindow() {
+	if a.win != nil {
+		a.win.Close()
+	}
 }
 
 func (a *AppState) Dispose() {
@@ -231,6 +306,10 @@ func (a *AppState) Dispose() {
 
 func (a *AppState) stopAllWorkers() {
 	a.StopPlayback()
+	if a.thumbDebounceCancel != nil {
+		a.thumbDebounceCancel()
+		a.thumbDebounceCancel = nil
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, fn := range []*context.CancelFunc{
@@ -305,6 +384,7 @@ func (a *AppState) LoadVideo(path string) {
 	a.StartThumb.Set(nil)
 	a.EndThumb.Set(nil)
 	a.InputPath.Set(path)
+	a.lastExportPath.Set("")
 	a.VideoInfo.Set(nil)
 	a.Segments.Set(nil)
 	a.SelectedID.Set(0)
@@ -676,19 +756,20 @@ func (a *AppState) ToggleMute() {
 
 func (a *AppState) StepFrame(next bool) {
 	info := a.VideoInfo.Peek()
-	path := a.InputPath.Peek()
-	if info == nil || path == "" {
+	if info == nil {
 		return
 	}
 	a.StopPlayback()
+	fps := math.Max(1, info.FrameRate)
 	cur := a.Playhead.Peek()
-	fps := info.FrameRate
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		defer cancel()
-		target, _ := media.FindAdjacentFrame(ctx, path, cur, next, fps)
-		a.post(func() { a.Seek(target) })
-	}()
+	frameIdx := math.Round(cur * fps)
+	if next {
+		frameIdx++
+	} else {
+		frameIdx--
+	}
+	target := clampF(frameIdx/fps, 0, info.Duration)
+	a.Seek(target)
 }
 
 func (a *AppState) NudgeSegmentBoundary(isStart bool, deltaFrames int) {
@@ -756,7 +837,13 @@ func (a *AppState) SetSegmentRange(id int, start, end float64) {
 				a.StartTimeInput.Set(media.FormatTime(start))
 				a.EndTimeInput.Set(media.FormatTime(end))
 				a.syncingInputs = false
-				a.refreshStartEndThumbs(start, end)
+				if bmp := a.NearestFilmFrame(start); bmp != nil {
+					a.StartThumb.Set(bmp)
+				}
+				if bmp := a.NearestFilmFrame(end); bmp != nil {
+					a.EndThumb.Set(bmp)
+				}
+				a.scheduleStartEndThumbs(start, end)
 			}
 			return
 		}
@@ -1013,6 +1100,21 @@ func (a *AppState) applySplitRanges(ranges []media.TimeRange) {
 	a.SelectSegment(additions[0].ID)
 }
 
+func (a *AppState) scheduleStartEndThumbs(start, end float64) {
+	if a.thumbDebounceCancel != nil {
+		a.thumbDebounceCancel()
+		a.thumbDebounceCancel = nil
+	}
+	if a.ctx == nil {
+		a.refreshStartEndThumbs(start, end)
+		return
+	}
+	a.thumbDebounceCancel = a.ctx.After(120*time.Millisecond, func() {
+		a.thumbDebounceCancel = nil
+		a.refreshStartEndThumbs(start, end)
+	})
+}
+
 func (a *AppState) loadFilmstripAsync(path string, duration float64) {
 	a.cancelField(&a.filmstripCancel)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1020,29 +1122,47 @@ func (a *AppState) loadFilmstripAsync(path string, duration float64) {
 
 	go func() {
 		const targetFrames = 18
+		type yuvEntry struct {
+			at  float64
+			img *ui.YUVImage
+		}
 		if reader, err := video.NewReader(path, video.ReaderOptions{MaxWidth: 220}); err == nil {
 			defer reader.Close()
-			var yuvs []struct {
-				at  float64
-				img *ui.YUVImage
-			}
-			step := duration / float64(targetFrames)
-			for i := 0; i < targetFrames; i++ {
+			var yuvs []yuvEntry
+			_ = reader.Keyframes(func(img *ui.YUVImage, at time.Duration) bool {
 				if ctx.Err() != nil {
-					return
+					return false
 				}
-				t := (float64(i) + 0.5) * step
-				if t >= duration {
-					t = math.Max(0, duration-0.05)
+				if img != nil {
+					yuvs = append(yuvs, yuvEntry{at: at.Seconds(), img: img})
 				}
-				img, _, fErr := reader.Frame(time.Duration(t * float64(time.Second)))
-				if fErr != nil || img == nil {
-					break
+				return true
+			})
+			if len(yuvs) > targetFrames {
+				sampled := make([]yuvEntry, 0, targetFrames)
+				for i := 0; i < targetFrames; i++ {
+					idx := int(math.Round(float64(i) * float64(len(yuvs)-1) / float64(targetFrames-1)))
+					sampled = append(sampled, yuvs[idx])
 				}
-				yuvs = append(yuvs, struct {
-					at  float64
-					img *ui.YUVImage
-				}{at: t, img: img})
+				yuvs = sampled
+			}
+			if len(yuvs) < 2 && ctx.Err() == nil {
+				yuvs = yuvs[:0]
+				step := duration / float64(targetFrames)
+				for i := 0; i < targetFrames; i++ {
+					if ctx.Err() != nil {
+						return
+					}
+					t := (float64(i) + 0.5) * step
+					if t >= duration {
+						t = math.Max(0, duration-0.05)
+					}
+					img, _, fErr := reader.Frame(time.Duration(t * float64(time.Second)))
+					if fErr != nil || img == nil {
+						break
+					}
+					yuvs = append(yuvs, yuvEntry{at: t, img: img})
+				}
 			}
 			if len(yuvs) >= 2 && ctx.Err() == nil {
 				a.post(func() {
@@ -1098,8 +1218,49 @@ func (a *AppState) refreshStartEndThumbs(start, end float64) {
 	a.setCancel(&a.thumbCancel, cancel)
 
 	go func() {
-		startData, err1 := media.ExtractPreviewJPEG(ctx, path, start, 360, 204)
-		endData, err2 := media.ExtractPreviewJPEG(ctx, path, math.Max(0, end-0.02), 360, 204)
+		if reader, err := video.NewReader(path, video.ReaderOptions{MaxWidth: 360}); err == nil {
+			defer reader.Close()
+			sImg, _, err1 := reader.Frame(time.Duration(math.Max(0, start) * float64(time.Second)))
+			if ctx.Err() != nil {
+				return
+			}
+			eImg, _, err2 := reader.Frame(time.Duration(math.Max(0, end-0.02) * float64(time.Second)))
+			if ctx.Err() != nil {
+				return
+			}
+			if (err1 == nil && sImg != nil) || (err2 == nil && eImg != nil) {
+				a.post(func() {
+					if ctx.Err() != nil {
+						return
+					}
+					if err1 == nil && sImg != nil {
+						bmp := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
+						bmp.UpdateYUV(sImg)
+						a.StartThumb.Set(bmp)
+					}
+					if err2 == nil && eImg != nil {
+						bmp := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
+						bmp.UpdateYUV(eImg)
+						a.EndThumb.Set(bmp)
+					}
+				})
+				return
+			}
+		}
+
+		var startData, endData []byte
+		var err1, err2 error
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			startData, err1 = media.ExtractPreviewJPEG(ctx, path, start, 360, 204)
+		}()
+		go func() {
+			defer wg.Done()
+			endData, err2 = media.ExtractPreviewJPEG(ctx, path, math.Max(0, end-0.02), 360, 204)
+		}()
+		wg.Wait()
 		if ctx.Err() != nil {
 			return
 		}
@@ -1140,6 +1301,45 @@ func (a *AppState) NearestFilmFrame(t float64) *ui.Bitmap {
 	return best.Bmp
 }
 
+func (a *AppState) beginExport(title, outDir string) context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	a.setCancel(&a.exportCancel, cancel)
+	a.exportTitle.Set(title)
+	a.exportTarget.Set(outDir)
+	a.lastExportPath.Set("")
+	a.ExportProgress.Set(0)
+	a.ExportRunning.Set(true)
+	return ctx
+}
+
+func (a *AppState) finishExport() {
+	a.clearCancel(&a.exportCancel)
+	a.ExportRunning.Set(false)
+	a.exportCancelling.Set(false)
+	a.ExportProgress.Set(0)
+}
+
+func (a *AppState) cancelExport() {
+	if !a.ExportRunning.Peek() || a.exportCancelling.Peek() {
+		return
+	}
+	a.exportCancelling.Set(true)
+	a.cancelField(&a.exportCancel)
+}
+
+func (a *AppState) revealExport() {
+	path := a.lastExportPath.Peek()
+	go func() {
+		if err := mygo.Shell.RevealItem(path); err != nil {
+			a.post(func() {
+				if a.lastExportPath.Peek() == path {
+					a.StatusText.Set("无法定位导出文件：" + err.Error())
+				}
+			})
+		}
+	}()
+}
+
 func (a *AppState) ExportSegments() {
 	if a.ExportRunning.Peek() {
 		return
@@ -1156,10 +1356,14 @@ func (a *AppState) ExportSegments() {
 			return
 		}
 	}
+	format := strings.ToLower(a.ExportFormat.Peek())
+	if format != "mov" && format != "mkv" {
+		format = "mp4"
+	}
 	fastCopy := a.ExportMode.Peek() == "快速复制"
 	if fastCopy {
 		for _, seg := range segs {
-			if seg.HasCopyConflicts() {
+			if seg.HasCopyConflicts() && !media.CanLosslessRotate(*info, seg, format, media.ExportOptions{}) {
 				a.StatusText.Set(fmt.Sprintf("%s 有画面裁剪、方向、速度或淡入淡出设置；请切换到“精确导出”。", seg.Name))
 				return
 			}
@@ -1170,10 +1374,6 @@ func (a *AppState) ExportSegments() {
 	if outDir == "" {
 		outDir = filepath.Dir(path)
 	}
-	format := strings.ToLower(a.ExportFormat.Peek())
-	if format != "mov" && format != "mkv" {
-		format = "mp4"
-	}
 	quality := 23
 	switch a.ExportQuality.Peek() {
 	case "高画质":
@@ -1183,73 +1383,168 @@ func (a *AppState) ExportSegments() {
 	}
 
 	a.StopPlayback()
-	ctx, cancel := context.WithCancel(context.Background())
-	a.setCancel(&a.exportCancel, cancel)
-	a.ExportRunning.Set(true)
-	a.ExportProgress.Set(0)
-	a.StatusText.Set("正在导出片段…")
+	ctx := a.beginExport("正在准备导出", outDir)
 
 	segsCopy := append([]media.ClipSegment(nil), segs...)
 	infoCopy := *info
+	useGPU := a.UseGPU.Peek()
+	gpuInfo := a.GPUInfo.Peek()
 
 	go func() {
-		defer a.post(func() {
-			a.ExportRunning.Set(false)
-			a.ExportProgress.Set(0)
-			a.clearCancel(&a.exportCancel)
-		})
+		defer a.post(a.finishExport)
 		if err := os.MkdirAll(outDir, 0o755); err != nil {
 			a.post(func() { a.StatusText.Set(err.Error()) })
 			return
 		}
 		stem := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-		for i, seg := range segsCopy {
-			if ctx.Err() != nil {
-				a.post(func() { a.StatusText.Set("导出已取消。源视频保持不变。") })
-				return
-			}
-			outPath := media.UniquePath(outDir, fmt.Sprintf("%s_%03d.%s", stem, i+1, format))
-			partialPath := filepath.Join(outDir, fmt.Sprintf(".acaycut-%d-%d.%s", time.Now().UnixNano(), i, format))
-			idx := i
-			segName := seg.Name
-			total := len(segsCopy)
-			a.post(func() {
-				a.StatusText.Set(fmt.Sprintf("正在导出 %s（%d/%d）…", segName, idx+1, total))
-			})
-			err := media.Export(ctx, media.ExportOptions{
-				Input:             path,
-				Destination:       partialPath,
-				Info:              infoCopy,
-				Segment:           seg,
-				Quality:           quality,
-				Format:            format,
-				IncludeAudio:      true,
-				PreserveSubtitles: format == "mkv",
-				FastCopy:          fastCopy,
-				Progress: func(p float64) {
-					overall := (float64(idx) + p) / float64(total)
-					a.post(func() { a.ExportProgress.Set(overall) })
-				},
-			})
-			if err != nil {
-				_ = os.Remove(partialPath)
-				a.post(func() {
-					if errors.Is(err, context.Canceled) {
-						a.StatusText.Set("导出已取消。源视频保持不变。")
-					} else {
-						a.StatusText.Set(err.Error())
+		total := len(segsCopy)
+		outPaths := make([]string, total)
+		used := make(map[string]bool, total)
+		for i := range segsCopy {
+			baseName := fmt.Sprintf("%s_%03d.%s", stem, i+1, format)
+			cand := media.UniquePath(outDir, baseName)
+			if used[cand] {
+				ext := filepath.Ext(baseName)
+				sStem := strings.TrimSuffix(baseName, ext)
+				for n := 2; ; n++ {
+					try := filepath.Join(outDir, fmt.Sprintf("%s_%d%s", sStem, n, ext))
+					if !used[try] {
+						if _, err := os.Stat(try); errors.Is(err, os.ErrNotExist) {
+							cand = try
+							break
+						}
 					}
-				})
-				return
+				}
 			}
-			if err := os.Rename(partialPath, outPath); err != nil {
-				_ = os.Remove(partialPath)
-				a.post(func() { a.StatusText.Set(err.Error()) })
-				return
+			used[cand] = true
+			outPaths[i] = cand
+		}
+
+		workers := 1
+		if total > 1 {
+			if fastCopy {
+				workers = 4
+			} else if useGPU && gpuInfo.Available() {
+				workers = gpuInfo.ParallelEncodes()
+			} else {
+				workers = 2
+			}
+			if workers > total {
+				workers = total
 			}
 		}
+
+		jobCtx, cancelJobs := context.WithCancel(ctx)
+		defer cancelJobs()
+
+		progressPerSeg := make([]float64, total)
+		var progMu sync.Mutex
+		var doneCount int64
+		var firstErr error
+		var errOnce sync.Once
+		var lastOut string
+
+		sem := make(chan struct{}, workers)
+		var wg sync.WaitGroup
+
+		for i, seg := range segsCopy {
+			wg.Add(1)
+			go func(idx int, seg media.ClipSegment) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				if jobCtx.Err() != nil {
+					return
+				}
+				outPath := outPaths[idx]
+				partialPath := filepath.Join(outDir, fmt.Sprintf(".acaycut-%d-%d.%s", time.Now().UnixNano(), idx, format))
+				a.post(func() {
+					done := int(atomic.LoadInt64(&doneCount))
+					a.exportTitle.Set(fmt.Sprintf("正在导出 %d / %d · %s", min(done+1, total), total, seg.Name))
+					a.exportTarget.Set(outPath)
+				})
+				var videoBitrateKbps *float64
+				if !seg.Crop.IsFull() {
+					videoBitrateKbps = media.SourceVideoBitrateKbps(infoCopy)
+				}
+				err := media.Export(jobCtx, media.ExportOptions{
+					Input:             path,
+					Destination:       partialPath,
+					Info:              infoCopy,
+					Segment:           seg,
+					Quality:           quality,
+					Format:            format,
+					VideoBitrateKbps:  videoBitrateKbps,
+					IncludeAudio:      true,
+					PreserveSubtitles: format == "mkv",
+					FastCopy:          fastCopy,
+					UseGPU:            useGPU,
+					GPU:               gpuInfo,
+					Progress: func(p float64) {
+						progMu.Lock()
+						progressPerSeg[idx] = p
+						sum := 0.0
+						for _, v := range progressPerSeg {
+							sum += v
+						}
+						overall := sum / float64(total)
+						progMu.Unlock()
+						a.post(func() { a.ExportProgress.Set(overall) })
+					},
+				})
+				if err != nil {
+					_ = os.Remove(partialPath)
+					errOnce.Do(func() {
+						firstErr = err
+						cancelJobs()
+					})
+					return
+				}
+				if err := os.Rename(partialPath, outPath); err != nil {
+					_ = os.Remove(partialPath)
+					errOnce.Do(func() {
+						firstErr = err
+						cancelJobs()
+					})
+					return
+				}
+				atomic.AddInt64(&doneCount, 1)
+				progMu.Lock()
+				progressPerSeg[idx] = 1
+				lastOut = outPath
+				sum := 0.0
+				for _, v := range progressPerSeg {
+					sum += v
+				}
+				overall := sum / float64(total)
+				progMu.Unlock()
+				a.post(func() {
+					a.ExportProgress.Set(overall)
+					a.lastExportPath.Set(outPath)
+				})
+			}(i, seg)
+		}
+		wg.Wait()
+
+		if firstErr != nil {
+			a.post(func() {
+				if errors.Is(firstErr, context.Canceled) || ctx.Err() != nil {
+					a.StatusText.Set("导出已取消。源视频保持不变。")
+				} else {
+					a.StatusText.Set(firstErr.Error())
+				}
+			})
+			return
+		}
+		if ctx.Err() != nil {
+			a.post(func() { a.StatusText.Set("导出已取消。源视频保持不变。") })
+			return
+		}
 		a.post(func() {
-			a.StatusText.Set(fmt.Sprintf("导出完成，共保存 %d 个片段到 %s。", len(segsCopy), outDir))
+			if lastOut != "" {
+				a.lastExportPath.Set(lastOut)
+			}
+			a.StatusText.Set(fmt.Sprintf("导出完成，共保存 %d 个片段到 %s。", total, outDir))
 		})
 	}()
 }
@@ -1409,20 +1704,12 @@ func (a *AppState) RunCompression() {
 		outDir = filepath.Dir(path)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	a.setCancel(&a.exportCancel, cancel)
-	a.ExportRunning.Set(true)
-	a.ExportProgress.Set(0)
+	ctx := a.beginExport("正在压缩视频", outDir)
 	a.CompStatus.Set("正在压缩视频…")
-	a.StatusText.Set("正在压缩视频…")
 	infoCopy := *info
 
 	go func() {
-		defer a.post(func() {
-			a.ExportRunning.Set(false)
-			a.ExportProgress.Set(0)
-			a.clearCancel(&a.exportCancel)
-		})
+		defer a.post(a.finishExport)
 		outPath, size, err := a.exportFullVideo(ctx, path, outDir, "_compressed", infoCopy, media.ExportOptions{
 			Quality:               settings.Quality,
 			Format:                settings.Format,
@@ -1451,6 +1738,7 @@ func (a *AppState) RunCompression() {
 				saved = 100.0 * (1.0 - float64(size)/float64(infoCopy.SourceBytes))
 			}
 			msg := fmt.Sprintf("完成：%s · %s（%s）", media.FormatBytes(size), formatSaved(saved), filepath.Base(outPath))
+			a.lastExportPath.Set(outPath)
 			a.CompStatus.Set(msg)
 			a.StatusText.Set(msg)
 		})
@@ -1494,9 +1782,11 @@ func (a *AppState) ToggleAnalyzeSlim() {
 	a.SlimPlan.Set(nil)
 	a.SlimAnalysis.Set("正在采样 7 处画面并比较 SSIM 画质…")
 	infoCopy := *info
+	useGPU := a.UseGPU.Peek()
+	gpuInfo := a.GPUInfo.Peek()
 
 	go func() {
-		plan, err := media.AnalyzeSlimming(ctx, path, infoCopy, profileIdx, encoder, format == "mkv", func(done, total int) {
+		plan, err := media.AnalyzeSlimming(ctx, path, infoCopy, profileIdx, encoder, format == "mkv", useGPU, gpuInfo, func(done, total int) {
 			a.post(func() { a.SlimProgress.Set(float64(done) / math.Max(1, float64(total))) })
 		})
 		a.post(func() {
@@ -1532,7 +1822,7 @@ func (a *AppState) ToggleAnalyzeSlim() {
 }
 
 func (a *AppState) CanExportSlim() bool {
-	if a.ExportRunning.Peek() || a.SlimRunning.Peek() {
+	if a.ExportRunning.Get() || a.SlimRunning.Get() {
 		return false
 	}
 	info := a.VideoInfo.Get()
@@ -1570,21 +1860,13 @@ func (a *AppState) RunSlimExport() {
 		format = "mp4"
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	a.setCancel(&a.exportCancel, cancel)
-	a.ExportRunning.Set(true)
-	a.ExportProgress.Set(0)
+	ctx := a.beginExport("正在进行视频瘦身", outDir)
 	a.SlimStatus.Set("正在按采样建议进行瘦身…")
-	a.StatusText.Set("正在进行视频瘦身…")
 	infoCopy := *info
 	planCopy := *plan
 
 	go func() {
-		defer a.post(func() {
-			a.ExportRunning.Set(false)
-			a.ExportProgress.Set(0)
-			a.clearCancel(&a.exportCancel)
-		})
+		defer a.post(a.finishExport)
 		outPath, size, err := a.exportFullVideo(ctx, path, outDir, "_slim", infoCopy, media.ExportOptions{
 			Quality:           planCopy.CRF,
 			Format:            format,
@@ -1621,15 +1903,11 @@ func (a *AppState) RunSlimExport() {
 				return
 			}
 			msg := fmt.Sprintf("瘦身完成：%s · 节省 %.1f%%（%s）", media.FormatBytes(size), saving, filepath.Base(outPath))
+			a.lastExportPath.Set(outPath)
 			a.SlimStatus.Set(msg)
 			a.StatusText.Set(msg)
 		})
 	}()
-}
-
-func (a *AppState) CancelActiveJobs() {
-	a.cancelField(&a.exportCancel)
-	a.cancelField(&a.slimCancel)
 }
 
 func (a *AppState) exportFullVideo(ctx context.Context, input, outDir, suffix string, info media.VideoInfo, opts media.ExportOptions) (string, int64, error) {
@@ -1642,12 +1920,15 @@ func (a *AppState) exportFullVideo(ctx context.Context, input, outDir, suffix st
 	}
 	stem := strings.TrimSuffix(filepath.Base(input), filepath.Ext(input))
 	outPath := media.UniquePath(outDir, stem+suffix+"."+ext)
+	a.post(func() { a.exportTarget.Set(outPath) })
 	partialPath := filepath.Join(outDir, fmt.Sprintf(".acaycut-%d.%s", time.Now().UnixNano(), ext))
 
 	opts.Input = input
 	opts.Destination = partialPath
 	opts.Info = info
 	opts.Segment = media.NewSegment(0, "完整视频", 0, info.Duration)
+	opts.UseGPU = a.UseGPU.Peek()
+	opts.GPU = a.GPUInfo.Peek()
 	opts.Progress = func(p float64) {
 		a.post(func() { a.ExportProgress.Set(p) })
 	}

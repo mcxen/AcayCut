@@ -43,6 +43,11 @@ type VideoInfo struct {
 	VideoBitrate             *float64
 	AudioBitrate             *float64
 	VideoCodec               string
+	AudioCodec               string
+	VideoTimeBase            string
+	VideoTimescale           int
+	VideoProfile             string
+	VideoPixFmt              string
 	HasAudio                 bool
 	SourceBytes              int64
 	ColorTransfer            string
@@ -58,6 +63,21 @@ type VideoInfo struct {
 
 func (v VideoInfo) IsHDR() bool {
 	return v.ColorTransfer == "arib-std-b67" || v.ColorTransfer == "smpte2084"
+}
+
+func (v VideoInfo) CanCopyAudio(format string) bool {
+	if !v.HasAudio || v.AudioCodec == "" {
+		return false
+	}
+	if format == "mkv" {
+		return true
+	}
+	switch strings.ToLower(v.AudioCodec) {
+	case "aac", "mp3", "ac3", "eac3", "alac":
+		return true
+	default:
+		return false
+	}
 }
 
 type ClipSegment struct {
@@ -164,6 +184,32 @@ func EffectiveCropSize(crop CropRect, info VideoInfo) (int, int) {
 		return info.Width, info.Height
 	}
 	return w, h
+}
+
+func SourceVideoBitrateKbps(info VideoInfo) *float64 {
+	if info.VideoBitrate != nil && *info.VideoBitrate > 0 {
+		kbps := *info.VideoBitrate / 1000.0
+		if kbps >= 64 {
+			return &kbps
+		}
+	}
+	if info.SourceBytes > 0 && info.Duration > 0 {
+		bps := float64(info.SourceBytes) * 8.0 / info.Duration
+		if info.HasAudio {
+			audio := 160_000.0
+			if info.AudioBitrate != nil && *info.AudioBitrate > 0 {
+				audio = *info.AudioBitrate
+			}
+			if bps > audio+64_000 {
+				bps -= audio
+			}
+		}
+		kbps := bps / 1000.0
+		if kbps >= 64 {
+			return &kbps
+		}
+	}
+	return nil
 }
 
 func FormatTime(seconds float64) string {

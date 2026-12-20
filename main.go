@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"os"
+	"runtime"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -16,12 +17,15 @@ func main() {
 	mygo.App.WhenReady(func() {
 		var win *mygo.Window
 		win = mygo.NewWindow(mygo.WindowOptions{
-			Title:     "AcayCut",
-			Width:     1240,
-			Height:    840,
-			MinWidth:  980,
-			MinHeight: 680,
-			StateKey:  "main",
+			Title:             "AcayCut",
+			Width:             1240,
+			Height:            840,
+			MinWidth:          980,
+			MinHeight:         680,
+			StateKey:          "main",
+			TitleBarStyle:     mygo.TitleBarHidden,
+			TitleBarHeight:    56,
+			HideWindowButtons: runtime.GOOS == "windows",
 			Content: ui.View(func() {
 				state.View()
 			}),

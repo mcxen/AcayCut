@@ -65,11 +65,29 @@ var (
 
 	styleFooter = s.Of(
 		s.Width(s.Fill),
-		s.Padding(10, 16),
-		s.Gap(8),
+		s.MinHeight(60),
+		s.Padding(7, 16),
+		s.Gap(10),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
 		s.Background(colorHeaderBg),
 		s.BorderWidth(1, 0, 0, 0),
 		s.BorderColor(s.Palette.Border),
+	)
+
+	styleExportRing = s.Of(
+		s.Width(44), s.Height(44),
+		s.NoShrink(true),
+		s.Background(s.Transparent),
+		s.Align(s.Center), s.Justify(s.Center),
+	)
+
+	styleCancelExport = s.Of(
+		stylePillButton,
+		s.Width(108), s.Height(34),
+		s.NoShrink(true), s.Justify(s.Center), s.Gap(4),
+		s.Hover(s.Background(s.Palette.Danger.Alpha(0.08)), s.BorderColor(s.Palette.Danger.Alpha(0.4)), s.TextColor(s.Palette.Danger)),
+		s.Pressed(s.Background(s.Palette.Danger.Alpha(0.15))),
 	)
 
 	styleWorkspace = s.Of(
@@ -256,5 +274,37 @@ var (
 		s.Justify(s.SpaceBetween),
 		s.Gap(8),
 		s.Padding(3, 0),
+	)
+
+	styleWinCtrlBtn = s.Of(
+		s.Width(34),
+		s.Height(28),
+		s.Padding(0),
+		s.Radius(7),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(s.Transparent),
+		s.BorderWidth(0),
+		s.TextColor(s.Palette.TextMuted),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+		s.Pressed(s.Background(s.Palette.SurfacePressed), s.Scale(0.95)),
+		ui.Animate(trPress),
+	)
+
+	styleWinCloseBtn = s.Of(
+		s.Width(34),
+		s.Height(28),
+		s.Padding(0),
+		s.Radius(7),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(s.Transparent),
+		s.BorderWidth(0),
+		s.TextColor(s.Palette.TextMuted),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.Hex("#E81123")), s.TextColor(s.RGB(255, 255, 255))),
+		s.Pressed(s.Background(s.Hex("#C50F1F")), s.TextColor(s.RGB(255, 255, 255)), s.Scale(0.95)),
+		ui.Animate(trPress),
 	)
 )

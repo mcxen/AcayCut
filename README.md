@@ -12,11 +12,13 @@ AcayCut is a video-first desktop editor for Windows and macOS, built with Go and
 - Choose Fast Copy for quick keyframe-boundary cuts, or precise encoding to apply crop, speed, transforms, and fades. Fast Copy reports when an edit requires re-encoding.
 - Export each segment as its own MP4, MOV, or MKV. Existing files and the source are never overwritten.
 
-## Compression and slimming
+## Compression, GPU acceleration, and slimming
 
+- Automatic GPU hardware acceleration probes and activates the host's native video engine at startup (**Apple VideoToolbox** on macOS; **NVIDIA NVENC**, **Intel QSV**, **AMD AMF**, or **Media Foundation** on Windows) for hardware-accelerated decoding, segment/crop export, compression, and parallel SSIM slimming analysis, with automatic CPU fallback if any stream exceeds hardware encoder limits.
+- Cropped segment exports automatically match the source video's bitrate.
 - Compression offers high-quality, balanced, and smaller presets, plus manual CRF, video bitrate, target size, and source-size percentage modes. Choose H.264 or HEVC, output container, maximum frame size, frame-rate cap, and whether to keep audio.
 - HDR HLG and PQ sources are tone-mapped to SDR during re-encoding. Dolby Vision Profile 5 and unrecognized Dolby Vision base layers are rejected with a reason.
-- Slimming encodes seven evenly spaced real samples at candidate quality levels, compares them with SSIM, and also considers a square-pixel size candidate for non-square-pixel video. It estimates the full output and offers the smallest candidate that meets the selected quality floor. The app exports only when the estimate predicts at least a 5% reduction; it checks the actual output and deletes it if the reduction falls short.
+- Slimming encodes seven evenly spaced real samples in parallel at candidate quality levels, compares them with SSIM, and also considers a square-pixel size candidate for non-square-pixel video. It estimates the full output and offers the smallest candidate that meets the selected quality floor. The app exports only when the estimate predicts at least a 5% reduction; it checks the actual output and deletes it if the reduction falls short.
 
 ## Build
 
