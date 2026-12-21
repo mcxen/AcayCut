@@ -79,39 +79,29 @@ func (a *AppState) renderEditInspector() {
 				})
 
 				ui.Show(func() bool { return len(a.Segments.Get()) > 0 }, func() {
-					sel := ui.NewSelector(a.SelectedID)
-					ui.Column().Style(s.Width(s.Fill), s.Gap(4), s.MaxHeight(184), s.Overflow(s.Scroll)).Children(func() {
-						ui.For(a.Segments, func(seg media.ClipSegment) int { return seg.ID }, func(seg media.ClipSegment) {
-							id := seg.ID
-							isSelected := func() bool { return sel.Is(id) }
-							ui.Row().Focusable().
-								Style(
-									styleSegmentRow,
-									s.When(isSelected, s.Of(
-										s.Background(colorRowActive),
-										s.Hover(s.Background(colorRowActive)),
-									)),
-								).
-								OnClick(func() { a.SelectSegment(id) }).
-								Children(func() {
-									ui.Box().Style(
-										s.Width(3), s.Height(26), s.Radius(999),
-										s.Background(s.Palette.Border),
-										s.When(isSelected, s.Background(s.Palette.Accent)),
-									)
-									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-										ui.Text(seg.Name).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true))
-										ui.Text(fmt.Sprintf("%s – %s", media.FormatShortTime(seg.Start), media.FormatShortTime(seg.End))).
-											Style(styleMutedSmall, s.SingleLine(true))
-									})
-									durText := fmt.Sprintf("%.1f s", seg.OutputDuration())
-									if math.Abs(seg.Speed-1) > 1e-6 {
-										durText += " · " + speedLabel(seg.Speed)
-									}
-									ui.Text(durText).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
-								})
+					ui.List(a.Segments, func(seg media.ClipSegment) int { return seg.ID }, func(seg media.ClipSegment, row ui.ListRow) {
+						ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+							ui.Box().Style(
+								s.Width(3), s.Height(26), s.Radius(999),
+								s.Background(s.Palette.Border),
+								s.When(row.Selected, s.Background(s.Palette.Accent)),
+							)
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+								ui.Text(seg.Name).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true))
+								ui.Text(fmt.Sprintf("%s – %s", media.FormatShortTime(seg.Start), media.FormatShortTime(seg.End))).
+									Style(styleMutedSmall, s.SingleLine(true))
+							})
+							durText := fmt.Sprintf("%.1f s", seg.OutputDuration())
+							if math.Abs(seg.Speed-1) > 1e-6 {
+								durText += " · " + speedLabel(seg.Speed)
+							}
+							ui.Text(durText).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
 						})
-					})
+					}).Select(a.SelectedID).
+						RowHeight(42).
+						RowStyle(styleSegmentRow).
+						Style(s.Width(s.Fill), s.MaxHeight(184), s.MinHeight(0)).
+						OnChange(func() { a.SelectSegment(a.SelectedID.Peek()) })
 				})
 			})
 
@@ -371,6 +361,23 @@ func (a *AppState) renderCropInspector() {
 						ui.Icon(iconRotate).Style(s.Width(13), s.Height(13))
 						ui.Text("重置选区").Style(s.NoWrap(true))
 					})
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(2, 0, 0, 0)).Children(func() {
+					ui.Checkbox(a.SharedCrop, "同步到其他视频").
+						Label("同步到其他视频").
+						Tooltip("将当前裁剪比例适配到队列中的其他视频").
+						Disabled(func() bool { return len(a.Assets.Get()) < 2 }).
+						Style(s.FontSize(11)).
+						OnChange(a.SyncCropNow)
+					ui.Text(func() string {
+						if len(a.Assets.Get()) < 2 {
+							return "单视频"
+						}
+						if a.SharedCrop.Get() {
+							return "统一比例"
+						}
+						return "独立裁剪"
+					}).Style(styleMutedSmall)
+				})
 			})
 
 			ui.Column().Style(styleCard, s.Gap(6)).Children(func() {

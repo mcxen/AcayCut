@@ -133,7 +133,7 @@ func (a *AppState) View() {
 		OnFileDrop(func(files []string) {
 			a.FileDragOver.Set(false)
 			if len(files) > 0 {
-				a.LoadVideo(files[0])
+				a.AddVideoAssets(files)
 			}
 		}).
 		Children(func() {
@@ -321,6 +321,8 @@ func (a *AppState) renderHeader() {
 
 func (a *AppState) renderWorkspace() {
 	ui.Row().Style(styleWorkspace).Children(func() {
+		a.renderQueuePanel()
+
 		ui.Row().
 			Hidden(func() bool {
 				m := a.Mode.Get()

@@ -186,6 +186,61 @@ func EffectiveCropSize(crop CropRect, info VideoInfo) (int, int) {
 	return w, h
 }
 
+func CropRectForAspect(info VideoInfo, crop CropRect, targetAspect float64) CropRect {
+	if info.Width <= 0 || info.Height <= 0 || targetAspect <= 0 {
+		return crop.Clamp()
+	}
+	sar := info.SampleAspectRatio
+	if sar <= 0 {
+		sar = 1
+	}
+	crop = crop.Clamp()
+	sourceAspect := float64(info.Width) * sar / float64(info.Height)
+	normalizedAspect := targetAspect / sourceAspect
+	if normalizedAspect <= 0 {
+		return crop
+	}
+	width := crop.W
+	height := crop.H
+	if width <= 0 || height <= 0 {
+		width = 1
+		height = 1
+	}
+	current := width / height
+	if math.Abs(current-normalizedAspect) > 1e-6 {
+		if normalizedAspect > current {
+			width = height * normalizedAspect
+		} else {
+			height = width / normalizedAspect
+		}
+	}
+	if width > 1 {
+		width = 1
+		height = width / normalizedAspect
+	}
+	if height > 1 {
+		height = 1
+		width = height * normalizedAspect
+	}
+	centerX := crop.X + crop.W/2
+	centerY := crop.Y + crop.H/2
+	x := clamp(centerX-width/2, 0, 1-width)
+	y := clamp(centerY-height/2, 0, 1-height)
+	return CropRect{X: x, Y: y, W: width, H: height}.Clamp()
+}
+
+func CropAspect(crop CropRect, info VideoInfo) float64 {
+	if crop.W <= 0 || crop.H <= 0 || info.Width <= 0 || info.Height <= 0 {
+		return 0
+	}
+	sar := info.SampleAspectRatio
+	if sar <= 0 {
+		sar = 1
+	}
+	sourceAspect := float64(info.Width) * sar / float64(info.Height)
+	return crop.W / crop.H * sourceAspect
+}
+
 func SourceVideoBitrateKbps(info VideoInfo) *float64 {
 	if info.VideoBitrate != nil && *info.VideoBitrate > 0 {
 		kbps := *info.VideoBitrate / 1000.0

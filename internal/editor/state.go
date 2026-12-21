@@ -36,6 +36,36 @@ type FilmFrame struct {
 	Bmp *ui.Bitmap
 }
 
+type VideoAsset struct {
+	ID            int
+	Path          string
+	Name          string
+	Info          *media.VideoInfo
+	Segments      []media.ClipSegment
+	Crop          media.CropRect
+	CropAspectIdx int
+	Status        string
+}
+
+type TaskStatus string
+
+const (
+	TaskQueued    TaskStatus = "queued"
+	TaskRunning   TaskStatus = "running"
+	TaskDone      TaskStatus = "done"
+	TaskFailed    TaskStatus = "failed"
+	TaskCancelled TaskStatus = "cancelled"
+)
+
+type TaskItem struct {
+	ID       int
+	Title    string
+	Path     string
+	Status   TaskStatus
+	Progress float64
+	Detail   string
+}
+
 type editSnapshot struct {
 	Segments        []media.ClipSegment
 	SelectedID      int
@@ -83,35 +113,46 @@ type AppState struct {
 	LoopSegment       *ui.Signal[bool]
 	Muted             *ui.Signal[bool]
 
+	Assets          *ui.Signal[[]VideoAsset]
+	ActiveAssetID   *ui.Signal[int]
+	QueueSelectedID *ui.Signal[int]
+	Tasks           *ui.Signal[[]TaskItem]
+	SharedCrop      *ui.Signal[bool]
+
 	TimelineZoom   *ui.Signal[float64]
 	TimelineScroll *ui.Signal[float64]
 	CropAspectIdx  *ui.Signal[int]
 	CropVersion    *ui.Signal[int]
 
-	Segments        *ui.Signal[[]media.ClipSegment]
-	SelectedID      *ui.Signal[int]
-	InvertSelection *ui.Signal[bool]
-	CanUndo         *ui.Signal[bool]
-	CanRedo         *ui.Signal[bool]
-	PreviewSegIndex *ui.Signal[int]
-	nextSegmentID   int
-	syncingInputs   bool
-	shuttleRate     float64
-	lastRewindAt    time.Time
-	rewindStep      float64
-	undoStack       []editSnapshot
-	redoStack       []editSnapshot
-	lastUndoTag     string
-	lastUndoAt      time.Time
-	txPending       bool
-	StartTimeInput  *ui.Signal[string]
-	EndTimeInput    *ui.Signal[string]
-	SpeedInput      *ui.Signal[string]
-	RotationInput   *ui.Signal[string]
-	FadeInInput     *ui.Signal[string]
-	FadeOutInput    *ui.Signal[string]
-	MirrorInput     *ui.Signal[bool]
-	VolumeInput     *ui.Signal[float64]
+	Segments         *ui.Signal[[]media.ClipSegment]
+	SelectedID       *ui.Signal[int]
+	InvertSelection  *ui.Signal[bool]
+	CanUndo          *ui.Signal[bool]
+	CanRedo          *ui.Signal[bool]
+	PreviewSegIndex  *ui.Signal[int]
+	nextSegmentID    int
+	nextAssetID      int
+	nextTaskID       int
+	exportTaskID     int
+	exportTaskStatus TaskStatus
+	exportTaskDetail string
+	syncingInputs    bool
+	shuttleRate      float64
+	lastRewindAt     time.Time
+	rewindStep       float64
+	undoStack        []editSnapshot
+	redoStack        []editSnapshot
+	lastUndoTag      string
+	lastUndoAt       time.Time
+	txPending        bool
+	StartTimeInput   *ui.Signal[string]
+	EndTimeInput     *ui.Signal[string]
+	SpeedInput       *ui.Signal[string]
+	RotationInput    *ui.Signal[string]
+	FadeInInput      *ui.Signal[string]
+	FadeOutInput     *ui.Signal[string]
+	MirrorInput      *ui.Signal[bool]
+	VolumeInput      *ui.Signal[float64]
 
 	SplitMode    *ui.Signal[string]
 	SplitValue   *ui.Signal[string]
@@ -190,6 +231,12 @@ func NewAppState(win *mygo.Window) *AppState {
 		PreviewResultMode: ui.NewSignal(false),
 		LoopSegment:       ui.NewSignal(false),
 		Muted:             ui.NewSignal(false),
+
+		Assets:          ui.NewSignalFunc([]VideoAsset(nil), nil),
+		ActiveAssetID:   ui.NewSignal(0),
+		QueueSelectedID: ui.NewSignal(0),
+		Tasks:           ui.NewSignalFunc([]TaskItem(nil), nil),
+		SharedCrop:      ui.NewSignal(true),
 
 		TimelineZoom:   ui.NewSignal(1.0),
 		TimelineScroll: ui.NewSignal(0.0),
@@ -369,15 +416,16 @@ func (a *AppState) OpenVideoDialog() {
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent: a.win,
-			Title:  "选择视频",
+			Title:  "添加视频",
 			Filters: []mygo.FileFilter{
 				{Name: "视频文件", Extensions: []string{"mp4", "mov", "mkv", "avi", "webm", "m4v", "ts", "mts", "m2ts", "mpg", "mpeg"}},
 			},
+			Multiple: true,
 		})
 		if err != nil || len(paths) == 0 {
 			return
 		}
-		a.post(func() { a.LoadVideo(paths[0]) })
+		a.post(func() { a.AddVideoAssets(paths) })
 	}()
 }
 
@@ -397,7 +445,156 @@ func (a *AppState) ChooseOutputDialog() {
 	}()
 }
 
+func (a *AppState) AddVideoAssets(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	existing := make(map[string]bool)
+	for _, asset := range a.Assets.Peek() {
+		existing[asset.Path] = true
+	}
+	assets := append([]VideoAsset(nil), a.Assets.Peek()...)
+	tasks := append([]TaskItem(nil), a.Tasks.Peek()...)
+	var firstNew int
+	for _, path := range paths {
+		if path == "" || existing[path] {
+			continue
+		}
+		existing[path] = true
+		a.nextAssetID++
+		asset := VideoAsset{
+			ID:            a.nextAssetID,
+			Path:          path,
+			Name:          filepath.Base(path),
+			Crop:          media.FullCrop(),
+			CropAspectIdx: 0,
+			Status:        "待读取",
+		}
+		if firstNew == 0 {
+			firstNew = asset.ID
+		}
+		assets = append(assets, asset)
+		a.nextTaskID++
+		tasks = append(tasks, TaskItem{
+			ID:     a.nextTaskID,
+			Title:  "读取视频",
+			Path:   path,
+			Status: TaskQueued,
+		})
+	}
+	if len(assets) == 0 {
+		return
+	}
+	a.Assets.Set(assets)
+	a.Tasks.Set(tasks)
+	if firstNew != 0 {
+		a.ActivateAsset(firstNew)
+	}
+}
+
+func (a *AppState) ActivateAsset(id int) {
+	if id == 0 {
+		return
+	}
+	for _, asset := range a.Assets.Peek() {
+		if asset.ID != id {
+			continue
+		}
+		if id == a.ActiveAssetID.Peek() && asset.Path == a.InputPath.Peek() && a.VideoInfo.Peek() != nil {
+			return
+		}
+		a.saveActiveAsset()
+		a.ActiveAssetID.Set(id)
+		a.QueueSelectedID.Set(id)
+		a.loadAsset(asset)
+		return
+	}
+}
+
+func (a *AppState) saveActiveAsset() {
+	id := a.ActiveAssetID.Peek()
+	if id == 0 {
+		return
+	}
+	assets := a.Assets.Peek()
+	next := make([]VideoAsset, len(assets))
+	copy(next, assets)
+	for i := range next {
+		if next[i].ID != id {
+			continue
+		}
+		next[i].Segments = append([]media.ClipSegment(nil), a.Segments.Peek()...)
+		if seg, _, ok := a.SelectedSegment(); ok {
+			next[i].Crop = seg.Crop
+		}
+		next[i].CropAspectIdx = a.CropAspectIdx.Peek()
+		break
+	}
+	a.Assets.Set(next)
+}
+
+func (a *AppState) enqueueTask(title, path string) int {
+	a.nextTaskID++
+	task := TaskItem{ID: a.nextTaskID, Title: title, Path: path, Status: TaskQueued}
+	tasks := append([]TaskItem(nil), a.Tasks.Peek()...)
+	tasks = append(tasks, task)
+	a.Tasks.Set(tasks)
+	return task.ID
+}
+
+func (a *AppState) taskIDForPath(title, path string) int {
+	for _, task := range a.Tasks.Peek() {
+		if task.Title == title && task.Path == path && (task.Status == TaskQueued || task.Status == TaskRunning) {
+			return task.ID
+		}
+	}
+	return a.enqueueTask(title, path)
+}
+
+func (a *AppState) updateTask(id int, mutate func(*TaskItem)) {
+	tasks := a.Tasks.Peek()
+	next := make([]TaskItem, len(tasks))
+	copy(next, tasks)
+	for i := range next {
+		if next[i].ID == id {
+			mutate(&next[i])
+			break
+		}
+	}
+	a.Tasks.Set(next)
+}
+
+func (a *AppState) ClearCompletedTasks() {
+	tasks := a.Tasks.Peek()
+	next := make([]TaskItem, 0, len(tasks))
+	for _, task := range tasks {
+		if task.Status != TaskDone && task.Status != TaskFailed && task.Status != TaskCancelled {
+			next = append(next, task)
+		}
+	}
+	a.Tasks.Set(next)
+}
+
 func (a *AppState) LoadVideo(path string) {
+	if path == "" {
+		return
+	}
+	found := 0
+	for _, asset := range a.Assets.Peek() {
+		if asset.Path == path {
+			found = asset.ID
+			break
+		}
+	}
+	if found == 0 {
+		a.AddVideoAssets([]string{path})
+		return
+	}
+	a.ActivateAsset(found)
+}
+
+func (a *AppState) loadAsset(asset VideoAsset) {
+	path := asset.Path
 	if path == "" {
 		return
 	}
@@ -421,9 +618,11 @@ func (a *AppState) LoadVideo(path string) {
 	a.StartThumb.Set(nil)
 	a.EndThumb.Set(nil)
 	a.InputPath.Set(path)
+	a.ActiveAssetID.Set(asset.ID)
+	a.QueueSelectedID.Set(asset.ID)
 	a.lastExportPath.Set("")
 	a.VideoInfo.Set(nil)
-	a.Segments.Set(nil)
+	a.Segments.Set(append([]media.ClipSegment(nil), asset.Segments...))
 	a.SelectedID.Set(0)
 	a.InvertSelection.Set(false)
 	a.PreviewResultMode.Set(false)
@@ -434,6 +633,16 @@ func (a *AppState) LoadVideo(path string) {
 	a.TimelineZoom.Set(1.0)
 	a.TimelineScroll.Set(0.0)
 	a.StatusText.Set("正在读取视频信息…")
+	if asset.CropAspectIdx >= 0 {
+		a.CropAspectIdx.Set(asset.CropAspectIdx)
+	} else {
+		a.CropAspectIdx.Set(0)
+	}
+	taskID := a.taskIDForPath("读取视频", path)
+	a.updateTask(taskID, func(task *TaskItem) {
+		task.Status = TaskRunning
+		task.Detail = "正在读取元数据"
+	})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	a.setCancel(&a.loadCancel, cancel)
@@ -446,15 +655,44 @@ func (a *AppState) LoadVideo(path string) {
 		a.post(func() {
 			if err != nil {
 				a.StatusText.Set(err.Error())
+				a.updateTask(taskID, func(task *TaskItem) {
+					task.Status = TaskFailed
+					task.Detail = err.Error()
+				})
 				return
 			}
 			infoCopy := info
 			a.VideoInfo.Set(&infoCopy)
+			assets := a.Assets.Peek()
+			assetNext := make([]VideoAsset, len(assets))
+			copy(assetNext, assets)
+			for i := range assetNext {
+				if assetNext[i].ID == asset.ID {
+					assetNext[i].Info = &infoCopy
+					assetNext[i].Status = "已就绪"
+					break
+				}
+			}
+			a.Assets.Set(assetNext)
 			a.nextSegmentID = 1
-			seg := media.NewSegment(a.nextSegmentID, "片段 1", 0, info.Duration)
-			a.Segments.Set([]media.ClipSegment{seg})
-			a.SelectedID.Set(seg.ID)
-			a.syncControlsFromSegment(seg)
+			segments := asset.Segments
+			if len(segments) == 0 {
+				seg := media.NewSegment(a.nextSegmentID, "片段 1", 0, info.Duration)
+				segments = []media.ClipSegment{seg}
+			} else {
+				for _, seg := range segments {
+					if seg.ID > a.nextSegmentID {
+						a.nextSegmentID = seg.ID
+					}
+				}
+			}
+			a.Segments.Set(append([]media.ClipSegment(nil), segments...))
+			selected := segments[0]
+			if len(segments) > 0 {
+				selected = segments[len(segments)-1]
+			}
+			a.SelectedID.Set(selected.ID)
+			a.syncControlsFromSegment(selected)
 			a.Playhead.Set(0)
 
 			ext := strings.ToLower(filepath.Ext(path))
@@ -474,8 +712,8 @@ func (a *AppState) LoadVideo(path string) {
 				p.Pause()
 				p.Seek(0)
 				p.SetMuted(a.Muted.Peek())
-				p.SetVolume(math.Min(1, seg.Volume))
-				p.SetRate(seg.Speed)
+				p.SetVolume(math.Min(1, selected.Volume))
+				p.SetRate(selected.Speed)
 				a.NativePlayer.Set(p)
 				a.UseNativePlayer.Set(true)
 			}
@@ -487,7 +725,12 @@ func (a *AppState) LoadVideo(path string) {
 				a.loadWaveformAsync(path)
 			}
 			a.loadKeyframesAsync(path)
-			a.refreshStartEndThumbs(seg.Start, seg.End)
+			a.refreshStartEndThumbs(selected.Start, selected.End)
+			a.updateTask(taskID, func(task *TaskItem) {
+				task.Status = TaskDone
+				task.Progress = 1
+				task.Detail = "已就绪"
+			})
 			a.StatusText.Set("")
 		})
 	}()
@@ -1334,6 +1577,7 @@ func (a *AppState) SetSelectedCrop(crop media.CropRect) {
 	a.updateSelectedSegment(func(seg *media.ClipSegment) {
 		seg.Crop = crop
 	})
+	a.applySharedCrop(crop, a.CropAspectIdx.Peek(), a.sharedCropAspect(crop))
 	a.CropVersion.Update(func(v int) int { return v + 1 })
 }
 
@@ -1344,6 +1588,61 @@ func (a *AppState) ResetCrop() {
 	a.CropAspectIdx.Set(0)
 	a.SetSelectedCrop(media.FullCrop())
 	a.StatusText.Set("已重置当前片段裁剪选区。")
+}
+
+func (a *AppState) sharedCropAspect(crop media.CropRect) float64 {
+	if a.CropAspectIdx.Peek() > 0 {
+		return a.AspectRatioValue()
+	}
+	info := a.VideoInfo.Peek()
+	if info == nil {
+		return 0
+	}
+	return media.CropAspect(crop, *info)
+}
+
+func (a *AppState) applySharedCrop(crop media.CropRect, aspectIdx int, aspect float64) {
+	if !a.SharedCrop.Peek() {
+		return
+	}
+	active := a.ActiveAssetID.Peek()
+	assets := a.Assets.Peek()
+	next := make([]VideoAsset, len(assets))
+	copy(next, assets)
+	for i := range next {
+		if next[i].ID == active {
+			next[i].Crop = crop
+			next[i].CropAspectIdx = aspectIdx
+			continue
+		}
+		assetCrop := crop
+		if next[i].Info != nil {
+			assetCrop = media.CropRectForAspect(*next[i].Info, crop, aspect)
+		}
+		next[i].Crop = assetCrop
+		next[i].CropAspectIdx = aspectIdx
+		if len(next[i].Segments) > 0 {
+			segments := make([]media.ClipSegment, len(next[i].Segments))
+			copy(segments, next[i].Segments)
+			for j := range segments {
+				segments[j].Crop = assetCrop
+			}
+			next[i].Segments = segments
+		}
+	}
+	a.Assets.Set(next)
+}
+
+func (a *AppState) SyncCropNow() {
+	if !a.SharedCrop.Peek() {
+		return
+	}
+	seg, _, ok := a.SelectedSegment()
+	if !ok {
+		return
+	}
+	a.applySharedCrop(seg.Crop, a.CropAspectIdx.Peek(), a.sharedCropAspect(seg.Crop))
+	a.StatusText.Set("裁剪比例已同步到视频队列。")
 }
 
 func (a *AppState) AspectRatioValue() float64 {
@@ -1372,6 +1671,15 @@ func (a *AppState) ApplyAspectPreset(idx int) {
 	a.CropAspectIdx.Set(idx)
 	info := a.VideoInfo.Peek()
 	if info == nil || idx == 0 {
+		crop := media.FullCrop()
+		aspect := 0.0
+		if seg, _, ok := a.SelectedSegment(); ok {
+			crop = seg.Crop
+			if info != nil {
+				aspect = media.CropAspect(crop, *info)
+			}
+		}
+		a.applySharedCrop(crop, idx, aspect)
 		a.CropVersion.Update(func(v int) int { return v + 1 })
 		return
 	}
@@ -1787,6 +2095,16 @@ func (a *AppState) NearestFilmFrame(t float64) *ui.Bitmap {
 func (a *AppState) beginExport(title, outDir string) context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.setCancel(&a.exportCancel, cancel)
+	taskID := a.enqueueTask(title, a.InputPath.Peek())
+	a.mu.Lock()
+	a.exportTaskID = taskID
+	a.exportTaskStatus = TaskRunning
+	a.exportTaskDetail = ""
+	a.mu.Unlock()
+	a.updateTask(taskID, func(task *TaskItem) {
+		task.Status = TaskRunning
+		task.Detail = "正在执行"
+	})
 	a.exportTitle.Set(title)
 	a.exportTarget.Set(outDir)
 	a.lastExportPath.Set("")
@@ -1800,6 +2118,36 @@ func (a *AppState) finishExport() {
 	a.ExportRunning.Set(false)
 	a.exportCancelling.Set(false)
 	a.ExportProgress.Set(0)
+	a.mu.Lock()
+	taskID := a.exportTaskID
+	status := a.exportTaskStatus
+	detail := a.exportTaskDetail
+	a.exportTaskID = 0
+	a.exportTaskStatus = ""
+	a.exportTaskDetail = ""
+	a.mu.Unlock()
+	if taskID != 0 {
+		if status == "" || status == TaskRunning {
+			status = TaskDone
+		}
+		if detail == "" {
+			detail = taskStatusText(TaskItem{Status: status})
+		}
+		a.updateTask(taskID, func(task *TaskItem) {
+			task.Status = status
+			if status == TaskDone {
+				task.Progress = 1
+			}
+			task.Detail = detail
+		})
+	}
+}
+
+func (a *AppState) markExportTask(status TaskStatus, detail string) {
+	a.mu.Lock()
+	a.exportTaskStatus = status
+	a.exportTaskDetail = detail
+	a.mu.Unlock()
 }
 
 func (a *AppState) cancelExport() {
@@ -1807,6 +2155,7 @@ func (a *AppState) cancelExport() {
 		return
 	}
 	a.exportCancelling.Set(true)
+	a.markExportTask(TaskCancelled, "已取消")
 	a.cancelField(&a.exportCancel)
 }
 
@@ -1881,6 +2230,7 @@ func (a *AppState) ExportSegments() {
 	go func() {
 		defer a.post(a.finishExport)
 		if err := os.MkdirAll(outDir, 0o755); err != nil {
+			a.markExportTask(TaskFailed, err.Error())
 			a.post(func() { a.StatusText.Set(err.Error()) })
 			return
 		}
@@ -1899,6 +2249,7 @@ func (a *AppState) ExportSegments() {
 				var err error
 				mergeWork, err = os.MkdirTemp("", "acaycut-merge-*")
 				if err != nil {
+					a.markExportTask(TaskFailed, err.Error())
 					a.post(func() { a.StatusText.Set(err.Error()) })
 					return
 				}
@@ -2049,6 +2400,11 @@ func (a *AppState) ExportSegments() {
 		wg.Wait()
 
 		if firstErr != nil {
+			if errors.Is(firstErr, context.Canceled) || ctx.Err() != nil {
+				a.markExportTask(TaskCancelled, "导出已取消")
+			} else {
+				a.markExportTask(TaskFailed, firstErr.Error())
+			}
 			a.post(func() {
 				if errors.Is(firstErr, context.Canceled) || ctx.Err() != nil {
 					a.StatusText.Set("导出已取消。源视频保持不变。")
@@ -2059,6 +2415,7 @@ func (a *AppState) ExportSegments() {
 			return
 		}
 		if ctx.Err() != nil {
+			a.markExportTask(TaskCancelled, "导出已取消")
 			a.post(func() { a.StatusText.Set("导出已取消。源视频保持不变。") })
 			return
 		}
@@ -2077,6 +2434,11 @@ func (a *AppState) ExportSegments() {
 				a.post(func() { a.ExportProgress.Set(partWeight + p*(1-partWeight)) })
 			}); err != nil {
 				_ = os.Remove(partialMerged)
+				if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+					a.markExportTask(TaskCancelled, "导出已取消")
+				} else {
+					a.markExportTask(TaskFailed, err.Error())
+				}
 				a.post(func() {
 					if errors.Is(err, context.Canceled) || ctx.Err() != nil {
 						a.StatusText.Set("导出已取消。源视频保持不变。")
@@ -2088,12 +2450,14 @@ func (a *AppState) ExportSegments() {
 			}
 			if err := os.Rename(partialMerged, mergedOutPath); err != nil {
 				_ = os.Remove(partialMerged)
+				a.markExportTask(TaskFailed, err.Error())
 				a.post(func() { a.StatusText.Set(err.Error()) })
 				return
 			}
 			lastOut = mergedOutPath
 		}
 
+		a.markExportTask(TaskDone, "已完成")
 		a.post(func() {
 			if lastOut != "" {
 				a.lastExportPath.Set(lastOut)
@@ -2280,6 +2644,15 @@ func (a *AppState) RunCompression() {
 			IncludeAudio:          settings.IncludeAudio,
 			PreserveDisplayAspect: true,
 		})
+		if err != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				a.markExportTask(TaskCancelled, "压缩已取消")
+			} else {
+				a.markExportTask(TaskFailed, err.Error())
+			}
+		} else {
+			a.markExportTask(TaskDone, "已完成")
+		}
 		a.post(func() {
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
@@ -2438,6 +2811,23 @@ func (a *AppState) RunSlimExport() {
 			OutputHeight:      planCopy.OutputHeight,
 			SquarePixels:      planCopy.SquarePixels,
 		})
+		if err != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				a.markExportTask(TaskCancelled, "瘦身已取消")
+			} else {
+				a.markExportTask(TaskFailed, err.Error())
+			}
+		} else {
+			saving := 0.0
+			if infoCopy.SourceBytes > 0 {
+				saving = 100.0 * (1.0 - float64(size)/float64(infoCopy.SourceBytes))
+			}
+			if saving < 5 {
+				a.markExportTask(TaskDone, "实际节省不足 5%，已删除临时输出")
+			} else {
+				a.markExportTask(TaskDone, "已完成")
+			}
+		}
 		a.post(func() {
 			if err != nil {
 				if errors.Is(err, context.Canceled) {

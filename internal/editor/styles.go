@@ -268,6 +268,36 @@ var (
 		s.NoShrink(true),
 	)
 
+	styleQueuePanel = s.Of(
+		s.Width(252),
+		s.MinWidth(224),
+		s.MaxWidth(282),
+		s.Height(s.Fill),
+		s.Gap(10),
+		s.NoShrink(true),
+	)
+
+	styleQueueRow = s.Of(
+		s.Width(s.Fill),
+		s.Padding(6, 7),
+		s.Gap(8),
+		s.Radius(8),
+		s.Align(s.Center),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		s.Pressed(s.Background(s.Palette.SurfacePressed), s.Scale(0.985)),
+	)
+
+	styleTaskRow = s.Of(
+		s.Width(s.Fill),
+		s.Padding(5, 7),
+		s.Gap(8),
+		s.Radius(7),
+		s.Align(s.Center),
+		s.BorderWidth(0, 0, 1, 0),
+		s.BorderColor(s.Palette.Border),
+	)
+
 	styleSettingRow = s.Of(
 		s.Width(s.Fill),
 		s.Align(s.Center),

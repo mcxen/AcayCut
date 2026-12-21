@@ -33,9 +33,14 @@ func main() {
 		state = editor.NewAppState(win)
 
 		if len(os.Args) > 1 {
-			if st, err := os.Stat(os.Args[1]); err == nil && !st.IsDir() {
-				path := os.Args[1]
-				win.Update(func() { state.LoadVideo(path) })
+			paths := make([]string, 0, len(os.Args)-1)
+			for _, path := range os.Args[1:] {
+				if st, err := os.Stat(path); err == nil && !st.IsDir() {
+					paths = append(paths, path)
+				}
+			}
+			if len(paths) > 0 {
+				win.Update(func() { state.AddVideoAssets(paths) })
 			}
 		}
 	})
