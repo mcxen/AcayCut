@@ -218,7 +218,7 @@ func NewAppState(win *mygo.Window) *AppState {
 		VideoInfo:       ui.NewSignalFunc[*media.VideoInfo](nil, nil),
 		StatusText:      ui.NewSignal(""),
 		FileDragOver:    ui.NewSignal(false),
-		WindowMaximized: ui.NewSignal(false),
+		WindowMaximized: ui.NewSignal(win != nil && win.IsMaximized()),
 		GPUInfo:         ui.NewSignal(media.GPUInfo{Backend: media.GPUNone, Name: "CPU"}),
 		UseGPU:          ui.NewSignal(false),
 		UpdateAvailable: ui.NewSignal(updater.AvailableVersion()),
@@ -383,7 +383,6 @@ func (a *AppState) AttachContext(c *ui.Context) {
 	a.ctx = c
 	var offMax, offUnmax, offUpdate func()
 	if a.win != nil {
-		a.WindowMaximized.Set(a.win.IsMaximized())
 		offMax = a.win.OnMaximize(func() { a.post(func() { a.WindowMaximized.Set(true) }) })
 		offUnmax = a.win.OnUnmaximize(func() { a.post(func() { a.WindowMaximized.Set(false) }) })
 	}

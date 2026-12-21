@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.2
+
+### 简体中文
+
+- 使用完整窗花月球与剪刀 Logo 更新 AcayCut 应用图标。
+- 将 `1024×1024 PNG` 图标接入 macOS、Windows 和 Linux 打包配置。
+
+### English
+
+- Updated the AcayCut application icon with the complete paper-cut moon and scissors logo.
+- Wired the `1024×1024 PNG` icon into macOS, Windows, and Linux packaging.
+
 ## 0.4.1
 
 ### 简体中文
