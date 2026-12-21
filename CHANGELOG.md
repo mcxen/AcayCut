@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.3
+
+### 简体中文
+
+- 修复 macOS 启动时过早读取窗口最大化状态导致的空指针崩溃和反复重启。
+
+### English
+
+- Fixed a macOS startup crash and restart loop caused by reading the window maximized state before the native window was ready.
+
 ## 0.4.2
 
 ### 简体中文
