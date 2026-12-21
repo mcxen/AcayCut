@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.5
+
+### 简体中文
+
+- 智能瘦身大幅提速：多层缓存让重复分析、队列切换和容器切换几乎瞬间完成，冷启动分析约 5 倍加速，并新增分析扫描动画预览。
+- 界面原生化与 Kubai 动态图标：原生标题栏、窗口材质、菜单与右键菜单，图标悬停时播放动画；交互细节打磨。
+- 新增 Linux x64 打包（deb / rpm / tar.gz，含内置 FFmpeg）。
+- 压缩能力改进：借鉴 HandBrake 的预设与参数策略，修复字幕保留、多音轨与音频处理、x265 两遍编码等问题。
+
+### English
+
+- Much faster smart slimming: multi-layer caching makes repeat analysis, queue switching, and container switching near-instant, cold-start analysis is about 5x faster, with a new scan-animation preview during analysis.
+- Native UI with Kubai animated icons: native title bar, window materials, menus and context menus, hover-animated icons, and interaction polish.
+- Added Linux x64 packages (deb / rpm / tar.gz with bundled FFmpeg).
+- Compression improvements informed by HandBrake presets and parameters: subtitle preservation, multi-audio-track and audio handling, x265 two-pass fixes.
+
 ## 0.4.4
 
 ### 简体中文
