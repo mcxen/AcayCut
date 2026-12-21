@@ -232,6 +232,34 @@ func (a *AppState) renderHeader() {
 					Style(styleIconBtn, s.Width(28), s.Height(28)).
 					OnClick(a.Redo).
 					Children(func() { ui.Icon(iconRedo).Style(s.Width(15), s.Height(15)) })
+
+				ui.Button("").
+					Label(func() string {
+						if next := a.UpdateAvailable.Get(); next != "" {
+							return "有新版本 " + next
+						}
+						return "检查更新"
+					}).
+					Tooltip(a.UpdateTooltipText).
+					Style(
+						styleIconBtn,
+						s.Height(28),
+						s.MinWidth(28),
+						s.Padding(0, 6),
+						s.Gap(4),
+						s.When(func() bool { return a.UpdateAvailable.Get() != "" }, s.Of(
+							s.Background(colorRowActive),
+							s.TextColor(s.Palette.Accent),
+						)),
+					).
+					OnClick(a.OpenUpdateMenu).
+					Children(func() {
+						ui.Icon(iconUpdate).Style(s.Width(14), s.Height(14))
+						ui.Show(func() bool { return a.UpdateAvailable.Get() != "" }, func() {
+							ui.Text(func() string { return a.UpdateAvailable.Get() }).
+								Style(s.FontSize(11), s.FontWeight(s.Semibold), s.NoWrap(true))
+						})
+					})
 			})
 
 			ui.Button("").

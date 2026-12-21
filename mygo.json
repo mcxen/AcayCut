@@ -2,8 +2,15 @@
   "name": "AcayCut",
   "slug": "acaycut",
   "identifier": "dev.acaycut.app",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "license": "AGPL-3.0-or-later",
   "main": ".",
-  "out": "build"
+  "out": "build",
+  "macos": {
+    "minimumSystemVersion": "15.0"
+  },
+  "updates": {
+    "publicKey": "TT8yIyb6n12RWejzGkhtMJ5Baea78TIN53vE2eaVwdg=",
+    "github": "mcxen/AcayCut"
+  }
 }

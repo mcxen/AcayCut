@@ -1,5 +1,12 @@
 name: Desktop Release
 
+# Pushing a v<version> tag builds signed Windows x64 and macOS Apple Silicon
+# packages with Go + MyGo (including bundled FFmpeg/FFprobe), generates signed
+# update archives, deltas, and update-<target>.json manifests, and publishes them
+# to GitHub Releases. Installed apps read those manifests via internal/updater
+# (tvv.tw mirror first for Chinese locales with Ed25519 verification, falling
+# back to GitHub).
+
 on:
   push:
     tags: ["v*"]
@@ -7,102 +14,145 @@ on:
 permissions:
   contents: write
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  package:
+  prepare:
+    name: Prepare Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check tag, versions, and changelog
+        run: |
+          version="$(sed -n 's:.*<AcayCutVersion>\([^<]*\)</AcayCutVersion>.*:\1:p' Directory.Build.props)"
+          test -n "$version"
+          test "$GITHUB_REF_NAME" = "v$version" || { echo "::error::Tag must be v$version"; exit 1; }
+          mygo_version="$(jq -r .version mygo.json)"
+          test "$mygo_version" = "$version" || { echo "::error::mygo.json version ($mygo_version) must match Directory.Build.props ($version)"; exit 1; }
+          grep -Fxq "## $version" CHANGELOG.md || { echo "::error::CHANGELOG.md must contain a '## $version' section"; exit 1; }
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            notes="$RUNNER_TEMP/notes.md"
+            version="$(jq -r .version mygo.json)"
+            awk -v version="$version" '
+              $0 == "## " version { inside = 1; next }
+              inside && /^## / { exit }
+              inside { print }
+            ' CHANGELOG.md > "$notes"
+            for language in 简体中文 English; do
+              grep -Fxq "### $language" "$notes" || { echo "::error::missing $language release notes"; exit 1; }
+            done
+            cat >> "$notes" <<'EOF2'
+
+          ## Before you install
+
+          - The macOS Apple Silicon app requires macOS 15 or later, is signed ad hoc, and is not notarized. After dragging it to Applications, open it with right-click › Open the first time, or run `xattr -dr com.apple.quarantine /Applications/AcayCut.app`.
+          - The Windows x64 installer is not code-signed: SmartScreen may ask you to confirm (More info › Run anyway).
+          - AcayCut checks for signed updates itself (menu or the header update button), using the `tvv.tw` mirror first on Chinese locales with Ed25519 verification and automatic GitHub fallback.
+          - The bundled FFmpeg 9.0.2 binaries and checksums are in the `media-v9.0.2` release; corresponding source archives and dependency notices are linked there. AcayCut is licensed under AGPL-3.0-or-later.
+          EOF2
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --draft --verify-tag --title "AcayCut $GITHUB_REF_NAME" --notes-file "$notes"
+          fi
+
+  build:
+    name: Build (${{ matrix.platform }})
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: windows-2022
-            goos: windows
-            goarch: amd64
-            asset: windows-x64
+            platform: windows/amd64
+            target: windows-amd64
           - runner: macos-15
-            goos: darwin
-            goarch: arm64
-            asset: macos-arm64
+            platform: darwin/arm64
+            target: darwin-arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Check tag and project version
-        shell: pwsh
-        run: |
-          $version = [regex]::Match((Get-Content Directory.Build.props -Raw), '<AcayCutVersion>([^<]+)</AcayCutVersion>').Groups[1].Value
-          if ($env:GITHUB_REF_NAME -ne "v$version") { throw "Tag must be v$version" }
-          $mygoVersion = (Get-Content mygo.json -Raw | ConvertFrom-Json).version
-          if ($mygoVersion -ne $version) { throw "mygo.json version ($mygoVersion) must match Directory.Build.props ($version)" }
-      - name: Build Windows native GPU binary
-        if: runner.os == 'Windows'
-        env:
-          GOOS: windows
-          GOARCH: amd64
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path artifacts/app -Force | Out-Null
-          go build -tags mygo_nowebview -ldflags "-s -w -H=windowsgui" -o artifacts/app/AcayCut.exe .
-      - name: Build macOS native GPU binary
-        if: runner.os == 'macOS'
-        env:
-          GOOS: darwin
-          GOARCH: arm64
-        run: |
-          mkdir -p artifacts/app
-          go build -tags mygo_nowebview -ldflags "-s -w" -o artifacts/app/AcayCut .
       - name: Bundle FFmpeg on Windows
         if: runner.os == 'Windows'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
-        run: ./scripts/Bundle-FFmpeg-Windows.ps1 -Destination artifacts/app/tools
+        run: |
+          ./scripts/Bundle-FFmpeg-Windows.ps1 -Destination resources/windows-amd64/tools
+          Copy-Item THIRD-PARTY-NOTICES.md resources/THIRD-PARTY-NOTICES.md -Force
       - name: Bundle FFmpeg on macOS
         if: runner.os == 'macOS'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./scripts/bundle-ffmpeg-macos.sh artifacts/app/tools
-      - name: Package Windows portable app
-        if: runner.os == 'Windows'
-        shell: pwsh
         run: |
-          Copy-Item THIRD-PARTY-NOTICES.md artifacts/app/THIRD-PARTY-NOTICES.md -Force
-          Compress-Archive -Path artifacts/app/* -DestinationPath "artifacts/AcayCut-${{ github.ref_name }}-${{ matrix.asset }}.zip"
-      - name: Package macOS app and DMG
-        if: runner.os == 'macOS'
-        run: |
-          APP="artifacts/AcayCut.app"
-          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          ditto artifacts/app "$APP/Contents/MacOS"
-          cp THIRD-PARTY-NOTICES.md "$APP/Contents/Resources/"
-          cat > "$APP/Contents/Info.plist" <<'PLIST'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict><key>CFBundleExecutable</key><string>AcayCut</string><key>CFBundleIdentifier</key><string>dev.acaycut.app</string><key>CFBundleName</key><string>AcayCut</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>0.3.0</string><key>LSMinimumSystemVersion</key><string>15.0</string><key>NSHighResolutionCapable</key><true/></dict></plist>
-          PLIST
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${GITHUB_REF_NAME#v}" "$APP/Contents/Info.plist"
-          codesign --force --deep --sign - "$APP"
-          hdiutil create -volname "AcayCut ${GITHUB_REF_NAME}" -srcfolder "$APP" -format UDZO "artifacts/AcayCut-${GITHUB_REF_NAME}-${{ matrix.asset }}.dmg"
-          ditto -c -k --sequesterRsrc --keepParent "$APP" "artifacts/AcayCut-${GITHUB_REF_NAME}-${{ matrix.asset }}.zip"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: AcayCut-${{ matrix.asset }}
-          path: artifacts/AcayCut-${{ github.ref_name }}-${{ matrix.asset }}.*
-          if-no-files-found: error
-
-  publish:
-    needs: package
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-          merge-multiple: true
-      - name: Publish release
+          ./scripts/bundle-ffmpeg-macos.sh resources/darwin-arm64/tools
+          cp THIRD-PARTY-NOTICES.md resources/THIRD-PARTY-NOTICES.md
+      - name: Build, sign update, and upload
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          GOFLAGS: -tags=mygo_nowebview
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: |
-          gh release create "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" \
-            --title "AcayCut $TAG" \
-            --notes "Windows x64 and macOS Apple Silicon native GPU packages (built with Go + MyGo). The bundled FFmpeg 9.0.2 binaries and checksums are in the media-v9.0.2 release; corresponding source archives are linked there. AcayCut is licensed under AGPL-3.0-or-later."
+          for attempt in 1 2 3; do
+            if go tool mygo build -platform "${{ matrix.platform }}" -sign - -upload; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 5 + RANDOM % 7))
+          done
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check draft assets and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          version="${GITHUB_REF_NAME#v}"
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort > assets.txt
+          cat assets.txt
+          for want in "acaycut-setup-${version}-amd64.exe" \
+                      "acaycut-${version}-arm64.dmg" \
+                      update-windows-amd64.json \
+                      update-darwin-arm64.json; do
+            grep -qxF "$want" assets.txt || { echo "::error::the release lacks $want" >&2; exit 1; }
+          done
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
+
+      - name: Append tvv.tw mirror download links
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          tag="$GITHUB_REF_NAME"
+          notes="$RUNNER_TEMP/notes.md"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' | sed '/^## Mirror downloads/,$d' > "$notes"
+          {
+            echo '## Mirror downloads'
+            echo
+            echo 'For networks that cannot reach GitHub downloads (tvv.tw mirror):'
+            echo
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].url' | while IFS= read -r url; do
+              name="${url##*/}"
+              case "$name" in
+                update-*|*.json|*.delta|install.sh|install.ps1|SHA256SUMS) continue ;;
+              esac
+              echo "- [$name](https://tvv.tw/$url)"
+            done
+          } >> "$notes"
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file "$notes"

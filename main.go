@@ -6,15 +6,39 @@ import (
 	"runtime"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/mcxen/AcayCut/internal/editor"
+	appupdater "github.com/mcxen/AcayCut/internal/updater"
 )
 
 func main() {
 	var state *editor.AppState
 
+	mygo.Use(updater.New(updater.Options{}))
+
 	mygo.App.WhenReady(func() {
+		appupdater.ApplySource(appupdater.LoadSource())
+		if runtime.GOOS == "darwin" {
+			mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
+				{Label: "AcayCut", Submenu: []*mygo.MenuItem{
+					{Role: mygo.RoleAbout},
+					updater.MenuItem(),
+					mygo.Separator(),
+					{Role: mygo.RoleHide},
+					{Role: mygo.RoleHideOthers},
+					{Role: mygo.RoleUnhide},
+					mygo.Separator(),
+					{Role: mygo.RoleQuit},
+				}},
+				{Role: mygo.RoleFileMenu},
+				{Role: mygo.RoleEditMenu},
+				{Role: mygo.RoleViewMenu},
+				{Role: mygo.RoleWindowMenu},
+			}))
+		}
+
 		var win *mygo.Window
 		win = mygo.NewWindow(mygo.WindowOptions{
 			Title:             "AcayCut",

@@ -16,10 +16,12 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/video"
 
 	"github.com/mcxen/AcayCut/internal/media"
+	appupdater "github.com/mcxen/AcayCut/internal/updater"
 )
 
 type Mode string
@@ -98,6 +100,8 @@ type AppState struct {
 	WindowMaximized *ui.Signal[bool]
 	GPUInfo         *ui.Signal[media.GPUInfo]
 	UseGPU          *ui.Signal[bool]
+	UpdateAvailable *ui.Signal[string]
+	UpdateSource    *ui.Signal[string]
 
 	NativePlayer      *ui.Signal[*ui.VideoPlayer]
 	UseNativePlayer   *ui.Signal[bool]
@@ -217,6 +221,8 @@ func NewAppState(win *mygo.Window) *AppState {
 		WindowMaximized: ui.NewSignal(false),
 		GPUInfo:         ui.NewSignal(media.GPUInfo{Backend: media.GPUNone, Name: "CPU"}),
 		UseGPU:          ui.NewSignal(false),
+		UpdateAvailable: ui.NewSignal(updater.AvailableVersion()),
+		UpdateSource:    ui.NewSignal(appupdater.LoadSource()),
 
 		NativePlayer:      ui.NewSignalFunc[*ui.VideoPlayer](nil, nil),
 		UseNativePlayer:   ui.NewSignal(false),
@@ -298,20 +304,103 @@ func NewAppState(win *mygo.Window) *AppState {
 	return a
 }
 
+func (a *AppState) UpdateTooltipText() string {
+	ver := appupdater.VersionString()
+	if !mygo.Updater.Enabled() {
+		return fmt.Sprintf("检查更新（当前版本 %s · 此版本不支持自动更新：开发版或由包管理器安装）", ver)
+	}
+	if next := a.UpdateAvailable.Get(); next != "" {
+		return fmt.Sprintf("发现新版本 %s（当前版本 %s · 点击打开更新菜单）", next, ver)
+	}
+	if t := updater.LastCheck(); !t.IsZero() {
+		return fmt.Sprintf("检查更新（当前版本 %s · 上次检查 %s）", ver, t.Local().Format("01-02 15:04"))
+	}
+	return fmt.Sprintf("检查更新（当前版本 %s）", ver)
+}
+
+func (a *AppState) OpenUpdateMenu() {
+	if a.win == nil {
+		updater.CheckForUpdates()
+		return
+	}
+	statusLabel := fmt.Sprintf("当前版本 %s", appupdater.VersionString())
+	if !mygo.Updater.Enabled() {
+		statusLabel += "（开发版/包管理器安装，无法自动更新）"
+	} else if next := updater.AvailableVersion(); next != "" {
+		statusLabel += fmt.Sprintf(" · 有新版本 %s", next)
+	} else if t := updater.LastCheck(); !t.IsZero() {
+		statusLabel += fmt.Sprintf(" · 上次检查 %s", t.Local().Format("01-02 15:04"))
+	}
+
+	items := []*mygo.MenuItem{
+		{
+			Label: "检查更新…",
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				updater.CheckForUpdates()
+			},
+		},
+	}
+	if mygo.Updater.Enabled() {
+		currentSource := a.UpdateSource.Peek()
+		sourceItems := make([]*mygo.MenuItem, 0, len(appupdater.SourceChoices))
+		for _, choice := range appupdater.SourceChoices {
+			c := choice
+			sourceItems = append(sourceItems, &mygo.MenuItem{
+				Label:   appupdater.SourceName(c),
+				Type:    mygo.MenuItemRadio,
+				Checked: c == currentSource,
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.UpdateSource.Set(c)
+					_ = appupdater.SaveSource(c)
+					appupdater.ApplySource(c)
+				},
+			})
+		}
+		items = append(items,
+			mygo.Separator(),
+			&mygo.MenuItem{
+				Label:   "每天自动检查更新",
+				Type:    mygo.MenuItemCheckbox,
+				Checked: updater.AutomaticChecks(),
+				Click: func(item *mygo.MenuItem, _ *mygo.Window) {
+					updater.SetAutomaticChecks(item.Checked)
+				},
+			},
+			&mygo.MenuItem{
+				Label:   "更新来源",
+				Submenu: sourceItems,
+			},
+		)
+	}
+	items = append(items,
+		mygo.Separator(),
+		&mygo.MenuItem{Label: statusLabel, Disabled: true},
+	)
+	mygo.NewMenu(items).Popup(a.win)
+}
+
 func (a *AppState) AttachContext(c *ui.Context) {
 	a.ctx = c
-	var offMax, offUnmax func()
+	var offMax, offUnmax, offUpdate func()
 	if a.win != nil {
 		a.WindowMaximized.Set(a.win.IsMaximized())
 		offMax = a.win.OnMaximize(func() { a.post(func() { a.WindowMaximized.Set(true) }) })
 		offUnmax = a.win.OnUnmaximize(func() { a.post(func() { a.WindowMaximized.Set(false) }) })
 	}
+	offUpdate = updater.OnChange(func() {
+		a.post(func() {
+			a.UpdateAvailable.Set(updater.AvailableVersion())
+		})
+	})
 	ui.OnCleanup(func() {
 		if offMax != nil {
 			offMax()
 		}
 		if offUnmax != nil {
 			offUnmax()
+		}
+		if offUpdate != nil {
+			offUpdate()
 		}
 		a.Dispose()
 	})

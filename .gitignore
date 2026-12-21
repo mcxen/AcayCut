@@ -2,6 +2,11 @@
 **/obj/
 artifacts/
 build/
+resources/darwin-arm64/
+resources/windows-amd64/
+resources/THIRD-PARTY-NOTICES.md
+mygo-update*.key
+mygo-update*.pub
 .DS_Store
 *.user
 *.suo
