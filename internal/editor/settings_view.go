@@ -2,13 +2,13 @@ package editor
 
 import (
 	"fmt"
-	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	kline "github.com/mcxen/AcayCut/internal/kubaiicon/line"
 	appupdater "github.com/mcxen/AcayCut/internal/updater"
 )
 
@@ -37,6 +37,7 @@ func (a *AppState) OpenSettingsWindow() {
 		DisableMaximize:   true,
 		DisableFullScreen: true,
 		BackgroundColor:   "light-dark(#F5F6F8, #14161A)",
+		Vibrancy:          mygo.VibrancyUnderWindow,
 		Content: ui.View(func() {
 			a.renderSettingsWindow(win)
 		}),
@@ -58,14 +59,15 @@ func (a *AppState) CloseSettingsWindow() {
 
 func (a *AppState) renderSettingsWindow(win *mygo.Window) {
 	c := ui.Current()
-	light := *ui.LightTheme()
-	light.TooltipDelay = 350 * time.Millisecond
-	light.TooltipWarm = 400 * time.Millisecond
-	dark := *ui.DarkTheme()
-	dark.TooltipDelay = 350 * time.Millisecond
-	dark.TooltipWarm = 400 * time.Millisecond
-	c.SetThemes(&light, &dark)
-	c.SetTooltipStyle(styleTooltip)
+	applyWindowThemes(c)
+
+	vibrant := c.Vibrancy()
+	c.Root().Style(s.Dynamic(func() s.Attr {
+		if vibrant.Get() {
+			return s.Background(s.Transparent)
+		}
+		return s.Attr{}
+	}))
 
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		if !c.FocusTakesText() && win != nil && !win.IsDestroyed() {
@@ -81,7 +83,7 @@ func (a *AppState) renderSettingsWindow(win *mygo.Window) {
 	updaterEnabled := mygo.Updater.Enabled()
 	configPath, _ := SettingsPath()
 
-	ui.Column().Style(styleRoot).Children(func() {
+	ui.Column().Style(styleRoot, s.When(vibrant.Get, s.Background(s.Transparent))).Children(func() {
 		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(12)).Children(func() {
 				// 外观
@@ -130,13 +132,15 @@ func (a *AppState) renderSettingsWindow(win *mygo.Window) {
 										Style(stylePillButton, s.Padding(5, 10)).
 										OnClick(a.ClearDefaultOutputDir)
 								})
+								dirHovered := ui.NewSignal(false)
 								ui.Button("").
 									Label("选择默认输出目录").
 									Tooltip("选择导出、压缩与瘦身的默认保存位置").
 									Style(stylePillButton, s.Padding(5, 11)).
+									OnHover(dirHovered.Set).
 									OnClick(a.ChooseDefaultOutputDirDialog).
 									Children(func() {
-										ui.Icon(iconFolderOpen).Style(s.Width(13), s.Height(13))
+										kubaiLine(kline.FolderOpen(), 13, withLineHovered(dirHovered))
 										ui.Text("选择目录…").Style(s.NoWrap(true))
 									})
 							})
@@ -292,7 +296,7 @@ func (a *AppState) renderSettingsWindow(win *mygo.Window) {
 			})
 		})
 
-		ui.Row().Style(styleFooter, s.MinHeight(52), s.Padding(8, 16)).Children(func() {
+		ui.Row().Style(styleFooter, s.When(vibrant.Get, s.Background(colorHeaderVibrant)), s.MinHeight(52), s.Padding(8, 16)).Children(func() {
 			ui.Text(a.SettingsStatus).
 				Tooltip(func() string {
 					if configPath != "" {

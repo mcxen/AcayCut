@@ -330,14 +330,17 @@ func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, vi
 		}
 
 	case GPUNVENC:
-		nvPreset := "p2"
+		nvPreset := "p4"
 		switch preset {
 		case "fast":
-			nvPreset = "p1"
+			nvPreset = "p2"
 		case "slow":
 			nvPreset = "p5"
 		}
 		args = append(args, "-preset", nvPreset, "-multipass", "disabled", "-pix_fmt", "yuv420p", "-rc", "vbr")
+		if preset != "fast" {
+			args = append(args, "-spatial-aq", "1")
+		}
 		if videoBitrateKbps != nil {
 			br, maxRate := cappedBitrate(*videoBitrateKbps, maxVideoBitrateKbps)
 			args = append(args,
@@ -346,7 +349,12 @@ func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, vi
 				"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, maxRate*2)),
 			)
 		} else {
-			args = append(args, "-cq", strconv.Itoa(crf), "-b:v", "0")
+			// CalibratedPresetCRF already applies the +2 HEVC offset; avoid double-offsetting hevc_nvenc.
+			nvCQ := crf
+			if !isHEVCEncoder(hwEncoder) {
+				nvCQ = min(51, crf+2)
+			}
+			args = append(args, "-cq", strconv.Itoa(nvCQ), "-b:v", "0")
 			if maxVideoBitrateKbps != nil {
 				capRate := math.Max(64, math.Floor(*maxVideoBitrateKbps))
 				args = append(args,
@@ -382,13 +390,14 @@ func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, vi
 		if videoBitrateKbps != nil {
 			br, maxRate := cappedBitrate(*videoBitrateKbps, maxVideoBitrateKbps)
 			args = append(args,
-				"-rc", "vbr_latency",
+				"-rc", "vbr_peak",
 				"-b:v", fmt.Sprintf("%.0fk", br),
 				"-maxrate", fmt.Sprintf("%.0fk", maxRate),
 				"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, maxRate*2)),
 			)
 		} else {
-			args = append(args, "-rc", "cqp", "-qp_i", strconv.Itoa(crf), "-qp_p", strconv.Itoa(crf))
+			qpB := min(51, crf+2)
+			args = append(args, "-rc", "cqp", "-qp_i", strconv.Itoa(crf), "-qp_p", strconv.Itoa(crf), "-qp_b", strconv.Itoa(qpB))
 		}
 
 	case GPUMF:

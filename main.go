@@ -6,6 +6,7 @@ import (
 	"runtime"
 
 	"github.com/egoist/mygo"
+	_ "github.com/egoist/mygo/locales/zh-Hans"
 	"github.com/egoist/mygo/plugins/updater"
 	"github.com/egoist/mygo/ui"
 
@@ -21,9 +22,12 @@ func main() {
 	mygo.App.WhenReady(func() {
 		appupdater.ApplySource(appupdater.LoadSource())
 		editor.ApplyThemeSetting(editor.LoadAppSettings().Theme)
+
+		var menuItems []*mygo.MenuItem
 		if runtime.GOOS == "darwin" {
-			mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
-				{Label: "AcayCut", Submenu: []*mygo.MenuItem{
+			menuItems = append(menuItems, &mygo.MenuItem{
+				Label: "AcayCut",
+				Submenu: []*mygo.MenuItem{
 					{Role: mygo.RoleAbout},
 					updater.MenuItem(),
 					mygo.Separator(),
@@ -42,25 +46,119 @@ func main() {
 					{Role: mygo.RoleUnhide},
 					mygo.Separator(),
 					{Role: mygo.RoleQuit},
-				}},
-				{Role: mygo.RoleFileMenu},
-				{Role: mygo.RoleEditMenu},
-				{Role: mygo.RoleViewMenu},
-				{Role: mygo.RoleWindowMenu},
-			}))
+				},
+			})
 		}
+
+		fileItems := []*mygo.MenuItem{
+			{
+				Label:       "打开视频…",
+				Accelerator: "CmdOrCtrl+O",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if state != nil {
+						state.OpenVideoDialog()
+					}
+				},
+			},
+			{
+				Label: "选择导出位置…",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if state != nil {
+						state.ChooseOutputDialog()
+					}
+				},
+			},
+			mygo.Separator(),
+			{
+				Label:       "导出当前任务",
+				Accelerator: "CmdOrCtrl+E",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if state != nil {
+						state.TriggerPrimaryExport()
+					}
+				},
+			},
+		}
+		if runtime.GOOS != "darwin" {
+			fileItems = append(fileItems,
+				mygo.Separator(),
+				&mygo.MenuItem{
+					Label:       "设置…",
+					Accelerator: "Ctrl+,",
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						if state != nil {
+							state.OpenSettingsWindow()
+						}
+					},
+				},
+				updater.MenuItem(),
+			)
+		}
+		fileItems = append(fileItems, mygo.Separator(), &mygo.MenuItem{Role: mygo.RoleClose})
+
+		menuItems = append(menuItems,
+			&mygo.MenuItem{Label: "文件", Submenu: fileItems},
+			&mygo.MenuItem{Role: mygo.RoleEditMenu},
+			&mygo.MenuItem{
+				Label: "视图",
+				Submenu: []*mygo.MenuItem{
+					{
+						Label:       "剪辑",
+						Accelerator: "CmdOrCtrl+1",
+						Click: func(*mygo.MenuItem, *mygo.Window) {
+							if state != nil {
+								state.SetMode(editor.ModeEdit)
+							}
+						},
+					},
+					{
+						Label:       "画面裁剪",
+						Accelerator: "CmdOrCtrl+2",
+						Click: func(*mygo.MenuItem, *mygo.Window) {
+							if state != nil {
+								state.SetMode(editor.ModeCrop)
+							}
+						},
+					},
+					{
+						Label:       "压缩",
+						Accelerator: "CmdOrCtrl+3",
+						Click: func(*mygo.MenuItem, *mygo.Window) {
+							if state != nil {
+								state.SetMode(editor.ModeCompress)
+							}
+						},
+					},
+					{
+						Label:       "瘦身",
+						Accelerator: "CmdOrCtrl+4",
+						Click: func(*mygo.MenuItem, *mygo.Window) {
+							if state != nil {
+								state.SetMode(editor.ModeSlim)
+							}
+						},
+					},
+					mygo.Separator(),
+					{Role: mygo.RoleToggleFullScreen},
+				},
+			},
+			&mygo.MenuItem{Role: mygo.RoleWindowMenu},
+		)
+		mygo.App.SetMenu(mygo.NewMenu(menuItems))
 
 		var win *mygo.Window
 		win = mygo.NewWindow(mygo.WindowOptions{
-			Title:             "AcayCut",
-			Width:             1240,
-			Height:            840,
-			MinWidth:          980,
-			MinHeight:         680,
-			StateKey:          "main",
-			TitleBarStyle:     mygo.TitleBarHidden,
-			TitleBarHeight:    56,
-			HideWindowButtons: runtime.GOOS == "windows",
+			Title:           "AcayCut",
+			Width:           1240,
+			Height:          840,
+			MinWidth:        980,
+			MinHeight:       680,
+			StateKey:        "main",
+			TitleBarStyle:   mygo.TitleBarHidden,
+			TitleBarHeight:  56,
+			AutoHideMenuBar: runtime.GOOS != "darwin",
+			BackgroundColor: "light-dark(#F5F6F8, #14161A)",
+			Vibrancy:        mygo.VibrancyUnderWindow,
 			Content: ui.View(func() {
 				state.View()
 			}),

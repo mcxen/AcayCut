@@ -8,17 +8,18 @@ import (
 )
 
 var (
-	colorCanvasBg   = s.LightDark(s.Hex("#F5F6F8"), s.Hex("#14161A"))
-	colorHeaderBg   = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#1B1E24"))
-	colorCardBg     = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#1D2026"))
-	colorCardSubBg  = s.LightDark(s.Hex("#F2F4F7"), s.Hex("#262A33"))
-	colorSegTrackBg = s.LightDark(s.Hex("#EEF0F4"), s.Hex("#252932"))
-	colorSegPillBg  = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#343A46"))
-	colorStageBg    = s.Hex("#0B0D12")
-	colorStagePill  = s.RGBA(14, 17, 23, 0.72)
-	colorPlayhead   = s.Hex("#EF4444")
-	colorRowActive  = s.LightDark(s.Hex("#EEF5FF"), s.Hex("#1C2C45"))
-	colorSubtleText = s.Palette.TextMuted
+	colorCanvasBg      = s.LightDark(s.Hex("#F5F6F8"), s.Hex("#14161A"))
+	colorHeaderBg      = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#1B1E24"))
+	colorHeaderVibrant = s.LightDark(s.RGBA(255, 255, 255, 0.72), s.RGBA(27, 30, 36, 0.68))
+	colorCardBg        = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#1D2026"))
+	colorCardSubBg     = s.LightDark(s.Hex("#F2F4F7"), s.Hex("#262A33"))
+	colorSegTrackBg    = s.LightDark(s.Hex("#EEF0F4"), s.Hex("#252932"))
+	colorSegPillBg     = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#343A46"))
+	colorStageBg       = s.Hex("#0B0D12")
+	colorStagePill     = s.RGBA(14, 17, 23, 0.72)
+	colorPlayhead      = s.Hex("#EF4444")
+	colorRowActive     = s.LightDark(s.Hex("#EEF5FF"), s.Hex("#1C2C45"))
+	colorSubtleText    = s.Palette.TextMuted
 )
 
 var (
@@ -130,6 +131,15 @@ var (
 		s.TextColor(colorSubtleText),
 	)
 
+	styleTabular = s.FontFeatures("tnum")
+
+	styleInfoBox = s.Of(
+		s.Width(s.Fill),
+		s.Padding(8, 10),
+		s.Radius(8),
+		s.Background(colorCardSubBg),
+	)
+
 	styleStage = s.Of(
 		s.Width(s.Fill),
 		s.Grow(1),
@@ -152,6 +162,7 @@ var (
 	styleSegTab = s.Of(
 		s.Padding(5, 14),
 		s.Gap(6),
+		s.Align(s.Center),
 		s.Radius(999),
 		s.Background(s.Transparent),
 		s.BorderWidth(0),
@@ -161,18 +172,18 @@ var (
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.TextColor(s.Palette.Text)),
 		s.Pressed(s.Scale(0.97)),
+		s.Checked(
+			s.Background(colorSegPillBg),
+			s.TextColor(s.Palette.Text),
+			s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: s.RGBA(0, 0, 0, 0.10)}),
+		),
 		ui.Animate(trPress),
-	)
-
-	styleSegTabActive = s.Of(
-		s.Background(colorSegPillBg),
-		s.TextColor(s.Palette.Text),
-		s.FontWeight(s.Semibold),
-		s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: s.RGBA(0, 0, 0, 0.08)}),
 	)
 
 	stylePillButton = s.Of(
 		s.Padding(5, 12),
+		s.Gap(5),
+		s.Align(s.Center),
 		s.Radius(999),
 		s.FontSize(12),
 		s.FontWeight(s.Medium),
@@ -183,6 +194,7 @@ var (
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 		s.Pressed(s.Background(s.Palette.SurfacePressed), s.Scale(0.97)),
+		s.Disabled(s.Cursor(s.CursorDefault)),
 		ui.Animate(trPress),
 	)
 
@@ -192,6 +204,15 @@ var (
 		s.TextColor(s.Palette.AccentText),
 		s.Hover(s.Background(s.Palette.AccentHover), s.BorderColor(s.Palette.AccentHover)),
 		s.Pressed(s.Background(s.Palette.AccentPressed), s.Scale(0.97)),
+	)
+
+	styleAspectPill = s.Of(
+		stylePillButton,
+		s.Checked(
+			s.Background(s.Palette.Accent),
+			s.BorderColor(s.Palette.Accent),
+			s.TextColor(s.Palette.AccentText),
+		),
 	)
 
 	styleIconBtn = s.Of(
@@ -207,6 +228,7 @@ var (
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 		s.Pressed(s.Background(s.Palette.SurfacePressed), s.Scale(0.95)),
+		s.Disabled(s.Cursor(s.CursorDefault)),
 		ui.Animate(trPress),
 	)
 
@@ -223,17 +245,21 @@ var (
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(s.Palette.AccentHover)),
 		s.Pressed(s.Background(s.Palette.AccentPressed), s.Scale(0.95)),
+		s.Disabled(s.Cursor(s.CursorDefault)),
 		s.Shadow(s.BoxShadow{Y: 2, Blur: 6, Color: s.RGBA(0, 122, 255, 0.28)}),
 		ui.Animate(trPress),
 	)
 
 	stylePrimaryCTA = s.Of(
 		s.Padding(8, 18),
+		s.Gap(6),
+		s.Align(s.Center),
 		s.Radius(999),
 		s.FontSize(13),
 		s.FontWeight(s.Semibold),
 		s.Cursor(s.CursorPointer),
 		s.Pressed(s.Scale(0.97)),
+		s.Disabled(s.Cursor(s.CursorDefault)),
 		ui.Animate(trPress),
 	)
 
@@ -261,8 +287,8 @@ var (
 	)
 
 	styleInspectorCol = s.Of(
-		s.Width(332),
-		s.MinWidth(300),
+		s.Width(344),
+		s.MinWidth(316),
 		s.MaxWidth(360),
 		s.Height(s.Fill),
 		s.NoShrink(true),
@@ -286,6 +312,9 @@ var (
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 		s.Pressed(s.Background(s.Palette.SurfacePressed), s.Scale(0.985)),
+		s.Enter(s.Opacity(0), s.Scale(0.97)),
+		s.Exit(s.Opacity(0), s.Scale(0.97)),
+		ui.Animate(trRow),
 	)
 
 	styleTaskRow = s.Of(
@@ -296,6 +325,9 @@ var (
 		s.Align(s.Center),
 		s.BorderWidth(0, 0, 1, 0),
 		s.BorderColor(s.Palette.Border),
+		s.Enter(s.Opacity(0), s.Y(-4)),
+		s.Exit(s.Opacity(0)),
+		ui.Animate(trRow),
 	)
 
 	styleSettingRow = s.Of(
@@ -304,37 +336,5 @@ var (
 		s.Justify(s.SpaceBetween),
 		s.Gap(8),
 		s.Padding(3, 0),
-	)
-
-	styleWinCtrlBtn = s.Of(
-		s.Width(34),
-		s.Height(28),
-		s.Padding(0),
-		s.Radius(7),
-		s.Align(s.Center),
-		s.Justify(s.Center),
-		s.Background(s.Transparent),
-		s.BorderWidth(0),
-		s.TextColor(s.Palette.TextMuted),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
-		s.Pressed(s.Background(s.Palette.SurfacePressed), s.Scale(0.95)),
-		ui.Animate(trPress),
-	)
-
-	styleWinCloseBtn = s.Of(
-		s.Width(34),
-		s.Height(28),
-		s.Padding(0),
-		s.Radius(7),
-		s.Align(s.Center),
-		s.Justify(s.Center),
-		s.Background(s.Transparent),
-		s.BorderWidth(0),
-		s.TextColor(s.Palette.TextMuted),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(s.Hex("#E81123")), s.TextColor(s.RGB(255, 255, 255))),
-		s.Pressed(s.Background(s.Hex("#C50F1F")), s.TextColor(s.RGB(255, 255, 255)), s.Scale(0.95)),
-		ui.Animate(trPress),
 	)
 )

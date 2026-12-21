@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,8 +35,13 @@ type ExportOptions struct {
 	MaxEdge               int
 	MaxFPS                float64
 	AudioBitrateKbps      int
+	AudioChannels         int
 	Encoder               string
 	Preset                string
+	Tune                  string
+	Deinterlace           string // "", "auto", "off", "on"
+	TwoPass               bool
+	DisableTurboFirstPass bool
 	IncludeAudio          bool
 	CopyAudio             bool
 	PreserveSubtitles     bool
@@ -99,6 +105,7 @@ type ffprobeFormat struct {
 }
 
 type ffprobeStream struct {
+	Index          int               `json:"index"`
 	CodecType      string            `json:"codec_type"`
 	CodecName      string            `json:"codec_name"`
 	Profile        string            `json:"profile"`
@@ -113,12 +120,23 @@ type ffprobeStream struct {
 	ColorPrimaries string            `json:"color_primaries"`
 	ColorSpace     string            `json:"color_space"`
 	ColorRange     string            `json:"color_range"`
+	FieldOrder     string            `json:"field_order"`
 	SAR            string            `json:"sample_aspect_ratio"`
+	Channels       int               `json:"channels"`
+	ChannelLayout  string            `json:"channel_layout"`
+	SampleRate     string            `json:"sample_rate"`
+	Disposition    map[string]int    `json:"disposition"`
 	Tags           map[string]string `json:"tags"`
 	SideDataList   []map[string]any  `json:"side_data_list"`
 }
 
 func Probe(ctx context.Context, path string) (VideoInfo, error) {
+	fp, hasFP := statFingerprint(path)
+	if hasFP {
+		if cached, ok := getCachedProbe(fp); ok {
+			return cached, nil
+		}
+	}
 	ffprobe, err := Resolve("ffprobe")
 	if err != nil {
 		return VideoInfo{}, err
@@ -137,16 +155,53 @@ func Probe(ctx context.Context, path string) (VideoInfo, error) {
 	}
 
 	var videoStreams []ffprobeStream
-	var audioStream *ffprobeStream
+	var audioStreams []AudioStreamInfo
+	var subtitleStreams []SubtitleStreamInfo
 	for i := range parsed.Streams {
 		st := &parsed.Streams[i]
 		switch st.CodecType {
 		case "video":
 			videoStreams = append(videoStreams, *st)
 		case "audio":
-			if audioStream == nil {
-				audioStream = st
+			sr := 0
+			if parsedSR, srErr := strconv.Atoi(strings.TrimSpace(st.SampleRate)); srErr == nil && parsedSR > 0 {
+				sr = parsedSR
 			}
+			lang := ""
+			title := ""
+			if st.Tags != nil {
+				lang = st.Tags["language"]
+				title = st.Tags["title"]
+			}
+			audioStreams = append(audioStreams, AudioStreamInfo{
+				Index:         st.Index,
+				Codec:         st.CodecName,
+				Channels:      st.Channels,
+				ChannelLayout: st.ChannelLayout,
+				SampleRate:    sr,
+				Bitrate:       parseOptionalFloat(st.BitRate),
+				Language:      lang,
+				Title:         title,
+			})
+		case "subtitle":
+			lang := ""
+			title := ""
+			if st.Tags != nil {
+				lang = st.Tags["language"]
+				title = st.Tags["title"]
+			}
+			forced := false
+			if st.Disposition != nil && st.Disposition["forced"] != 0 {
+				forced = true
+			}
+			subtitleStreams = append(subtitleStreams, SubtitleStreamInfo{
+				Index:    st.Index,
+				Codec:    st.CodecName,
+				Language: lang,
+				Title:    title,
+				Forced:   forced,
+				IsBitmap: IsBitmapSubtitleCodec(st.CodecName),
+			})
 		}
 	}
 	if len(videoStreams) == 0 {
@@ -170,21 +225,33 @@ func Probe(ctx context.Context, path string) (VideoInfo, error) {
 	}
 	var aBitrate *float64
 	audioCodec := ""
-	if audioStream != nil {
-		aBitrate = parseOptionalFloat(audioStream.BitRate)
-		audioCodec = audioStream.CodecName
+	audioChannels := 0
+	audioChannelLayout := ""
+	audioSampleRate := 0
+	if len(audioStreams) > 0 {
+		firstAudio := audioStreams[0]
+		aBitrate = firstAudio.Bitrate
+		audioCodec = firstAudio.Codec
+		audioChannels = firstAudio.Channels
+		audioChannelLayout = firstAudio.ChannelLayout
+		audioSampleRate = firstAudio.SampleRate
 	}
 	vBitrate := parseOptionalFloat(vs.BitRate)
 	if vBitrate == nil {
 		if fmtBitrate := parseOptionalFloat(parsed.Format.BitRate); fmtBitrate != nil {
 			v := *fmtBitrate
-			if audioStream != nil {
-				audio := 160_000.0
-				if aBitrate != nil && *aBitrate > 0 {
-					audio = *aBitrate
+			if len(audioStreams) > 0 {
+				totalAudio := 0.0
+				for _, as := range audioStreams {
+					if as.Bitrate != nil && *as.Bitrate > 0 {
+						totalAudio += *as.Bitrate
+					} else {
+						rec, _ := RecommendedAudioBitrateKbps(160, as.Channels, false)
+						totalAudio += float64(rec) * 1000.0
+					}
 				}
-				if v > audio+64_000 {
-					v -= audio
+				if v > totalAudio+64_000 {
+					v -= totalAudio
 				}
 			}
 			vBitrate = &v
@@ -221,7 +288,7 @@ func Probe(ctx context.Context, path string) (VideoInfo, error) {
 		codec = "unknown"
 	}
 
-	return VideoInfo{
+	info := VideoInfo{
 		Duration:                 duration,
 		Width:                    width,
 		Height:                   height,
@@ -234,7 +301,13 @@ func Probe(ctx context.Context, path string) (VideoInfo, error) {
 		VideoTimescale:           parseTimescale(vs.TimeBase),
 		VideoProfile:             vs.Profile,
 		VideoPixFmt:              vs.PixFmt,
-		HasAudio:                 audioStream != nil,
+		HasAudio:                 len(audioStreams) > 0,
+		AudioChannels:            audioChannels,
+		AudioChannelLayout:       audioChannelLayout,
+		AudioSampleRate:          audioSampleRate,
+		AudioStreams:             audioStreams,
+		SubtitleStreams:          subtitleStreams,
+		FieldOrder:               vs.FieldOrder,
 		SourceBytes:              sourceBytes,
 		ColorTransfer:            transfer,
 		ColorPrimaries:           vs.ColorPrimaries,
@@ -245,7 +318,11 @@ func Probe(ctx context.Context, path string) (VideoInfo, error) {
 		DisplayRotation:          displayRotation,
 		SampleAspectRatio:        sar,
 		VideoTrackCount:          len(videoStreams),
-	}, nil
+	}
+	if hasFP {
+		putCachedProbe(fp, info)
+	}
+	return info, nil
 }
 
 func ExtractPreviewJPEG(ctx context.Context, videoPath string, atSeconds float64, maxW, maxH int) ([]byte, error) {
@@ -311,7 +388,7 @@ func ExtractFilmstripJPEGs(ctx context.Context, videoPath string, duration float
 		return append(args,
 			"-i", videoPath,
 			"-vf", vf,
-			"-vsync", "vfr",
+			"-fps_mode", "vfr",
 			"-frames:v", strconv.Itoa(count*2),
 			"-an", "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "7", "pipe:1",
 		)
@@ -595,69 +672,26 @@ func Export(ctx context.Context, opts ExportOptions) error {
 		}
 	}
 
-	cx, cy, cw, ch, err := CropPixels(seg.Crop, info.Width, info.Height)
+	deintFilter := ""
+	switch strings.ToLower(strings.TrimSpace(opts.Deinterlace)) {
+	case "off":
+		deintFilter = ""
+	case "on":
+		deintFilter = "bwdif=mode=send_frame:parity=auto:deint=all"
+	default:
+		if info.IsInterlaced() {
+			deintFilter = "bwdif=mode=send_frame:parity=auto:deint=interlaced"
+		} else if !strings.EqualFold(strings.TrimSpace(info.FieldOrder), "progressive") {
+			if detected, _ := DetectInterlaced(ctx, opts.Input, info); detected {
+				deintFilter = "bwdif=mode=send_frame:parity=auto:deint=interlaced"
+			}
+		}
+	}
+
+	outputDuration := seg.OutputDuration()
+	filters, err := buildVideoFilters(info, seg, opts, deintFilter)
 	if err != nil {
 		return err
-	}
-	outputDuration := seg.OutputDuration()
-	var filters []string
-	if cw > 0 && ch > 0 {
-		filters = append(filters, fmt.Sprintf("crop=%d:%d:%d:%d", cw, ch, cx, cy))
-	}
-	filters = append(filters, colorFilters(info)...)
-
-	if opts.MaxEdge > 0 && math.Abs(info.SampleAspectRatio-1) > 0.01 {
-		displayWidth := float64(info.Width) * info.SampleAspectRatio
-		scale := math.Min(1, float64(opts.MaxEdge)/math.Max(displayWidth, float64(info.Height)))
-		w := max(2, int(math.Floor(displayWidth*scale/2))*2)
-		h := max(2, int(math.Floor(float64(info.Height)*scale/2))*2)
-		filters = append(filters, fmt.Sprintf("scale=%d:%d", w, h), "setsar=1")
-	} else if opts.MaxEdge > 0 && max(info.Width, info.Height) > opts.MaxEdge {
-		scale := float64(opts.MaxEdge) / float64(max(info.Width, info.Height))
-		w := max(2, int(math.Floor(float64(info.Width)*scale/2))*2)
-		h := max(2, int(math.Floor(float64(info.Height)*scale/2))*2)
-		filters = append(filters, fmt.Sprintf("scale=%d:%d", w, h))
-	}
-	if opts.MaxFPS > 0 && info.FrameRate > opts.MaxFPS {
-		filters = append(filters, "fps="+numStr(opts.MaxFPS))
-	}
-	switch seg.Rotation {
-	case 90:
-		filters = append(filters, "transpose=1")
-	case 180:
-		filters = append(filters, "hflip,vflip")
-	case 270:
-		filters = append(filters, "transpose=2")
-	}
-	if seg.Mirror {
-		filters = append(filters, "hflip")
-	}
-	if opts.PreserveDisplayAspect && math.Abs(info.SampleAspectRatio-1) > 0.01 {
-		displayWidth := float64(info.Width) * info.SampleAspectRatio
-		scale := 1.0
-		if opts.MaxEdge > 0 {
-			scale = math.Min(1, float64(opts.MaxEdge)/math.Max(displayWidth, float64(info.Height)))
-		}
-		w := max(2, int(math.Floor(displayWidth*scale/2))*2)
-		h := max(2, int(math.Floor(float64(info.Height)*scale/2))*2)
-		filters = append(filters, fmt.Sprintf("scale=%d:%d", w, h), "setsar=1")
-	}
-	if opts.OutputWidth > 0 && opts.OutputHeight > 0 {
-		w := max(2, opts.OutputWidth-opts.OutputWidth%2)
-		h := max(2, opts.OutputHeight-opts.OutputHeight%2)
-		filters = append(filters, fmt.Sprintf("scale=%d:%d", w, h))
-		if opts.SquarePixels {
-			filters = append(filters, "setsar=1")
-		}
-	}
-	if math.Abs(seg.Speed-1) > 1e-6 {
-		filters = append(filters, "setpts=PTS/"+numStr(seg.Speed))
-	}
-	if seg.FadeIn > 0 {
-		filters = append(filters, fmt.Sprintf("fade=t=in:st=0:d=%s", numStr(seg.FadeIn)))
-	}
-	if seg.FadeOut > 0 {
-		filters = append(filters, fmt.Sprintf("fade=t=out:st=%s:d=%s", numStr(math.Max(0, outputDuration-seg.FadeOut)), numStr(seg.FadeOut)))
 	}
 
 	encoder := opts.Encoder
@@ -668,41 +702,37 @@ func Export(ctx context.Context, opts ExportOptions) error {
 	if preset == "" {
 		preset = "medium"
 	}
-	audioRate := opts.AudioBitrateKbps
-	if audioRate <= 0 {
-		audioRate = 160
-	}
-	if audioRate < 64 {
-		audioRate = 64
-	}
-	if audioRate > 320 {
-		audioRate = 320
-	}
 
 	hwEncoder := ""
 	if opts.UseGPU && opts.GPU.Available() {
 		hwEncoder = opts.GPU.EncoderFor(encoder)
 	}
 
-	buildExportArgs := func(useHW bool) []string {
+	subMapArgs, subCodecArgs := buildSubtitleExportArgs(info, format, opts.PreserveSubtitles)
+	preserveChapters := seg.Start <= 0.05 && seg.End >= info.Duration-0.05
+
+	buildExportArgs := func(useHW bool, pass int, inputPath, destPath string) []string {
 		args := []string{"-hide_banner", "-nostdin", "-y", "-ignore_unknown", "-threads", "0"}
 		if useHW && opts.GPU.HWAccel != "" && !info.IsHDR() {
 			args = append(args, "-hwaccel", opts.GPU.HWAccel)
 		}
 		args = append(args,
 			"-ss", numStr(seg.Start),
-			"-i", opts.Input,
+			"-i", inputPath,
 			"-t", numStr(outputDuration),
 			"-map", "0:v:0",
 		)
-		if opts.IncludeAudio {
-			args = append(args, "-map", "0:a?")
-		}
-		if opts.PreserveSubtitles && format == "mkv" {
-			args = append(args, "-map", "0:s?")
+		if pass != 1 {
+			if opts.IncludeAudio {
+				args = append(args, "-map", "0:a?")
+			}
+			args = append(args, subMapArgs...)
 		}
 		if len(filters) > 0 {
 			args = append(args, "-filter_threads", "0", "-vf", strings.Join(filters, ","))
+		}
+		if opts.MaxFPS > 0 {
+			args = append(args, "-fpsmax", numStr(opts.MaxFPS))
 		}
 		activeEncoder := encoder
 		if useHW && hwEncoder != "" {
@@ -715,6 +745,9 @@ func Export(ctx context.Context, opts ExportOptions) error {
 			args = append(args, gpuEncodeArgs(opts.GPU.Backend, hwEncoder, preset, opts.Quality, gpuBitrate, gpuMaxBitrate)...)
 		} else {
 			args = append(args, "-c:v", encoder, "-preset", preset, "-pix_fmt", "yuv420p")
+			if tune := normalizeTuneForEncoder(encoder, opts.Tune); tune != "" {
+				args = append(args, "-tune", tune)
+			}
 			if opts.VideoBitrateKbps != nil {
 				br, maxRate := cappedBitrate(*opts.VideoBitrateKbps, opts.MaxVideoBitrateKbps)
 				args = append(args,
@@ -739,9 +772,17 @@ func Export(ctx context.Context, opts ExportOptions) error {
 					)
 				}
 			}
+			args = append(args, buildTwoPassArgs(encoder, pass, opts.DisableTurboFirstPass)...)
 		}
 		if info.IsHDR() {
 			args = append(args, "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv")
+		} else {
+			args = append(args, sdrColorTagArgs(info)...)
+		}
+
+		if pass == 1 {
+			args = append(args, "-an", "-sn", "-f", "null", "-progress", "pipe:1", os.DevNull)
+			return args
 		}
 
 		var audioFilters []string
@@ -767,32 +808,26 @@ func Export(ctx context.Context, opts ExportOptions) error {
 			audioFilters = append(audioFilters, fmt.Sprintf("afade=t=out:st=%s:d=%s", numStr(math.Max(0, outputDuration-seg.FadeOut)), numStr(seg.FadeOut)))
 		}
 		if opts.IncludeAudio {
-			canStreamCopyAudio := opts.CopyAudio || (len(audioFilters) == 0 && opts.AudioBitrateKbps == 0 && info.CanCopyAudio(format))
-			if !canStreamCopyAudio && len(audioFilters) > 0 {
-				args = append(args, "-af", strings.Join(audioFilters, ","))
-			}
-			if canStreamCopyAudio {
-				args = append(args, "-c:a", "copy")
-			} else {
-				args = append(args, "-c:a", "aac", "-b:a", fmt.Sprintf("%dk", audioRate))
-			}
+			args = append(args, buildAudioExportArgs(info, format, opts, audioFilters)...)
 		}
-		if opts.PreserveSubtitles && format == "mkv" {
-			args = append(args, "-c:s", "copy")
+		args = append(args, subCodecArgs...)
+		args = append(args, "-map_metadata", "0")
+		if preserveChapters {
+			args = append(args, "-map_chapters", "0")
 		}
-		args = append(args, "-map_metadata", "0", "-max_muxing_queue_size", "4096")
+		args = append(args, "-max_muxing_queue_size", "4096")
 		if format == "mp4" || format == "mov" {
 			if isHEVCEncoder(activeEncoder) {
 				args = append(args, "-tag:v", "hvc1")
 			}
 			args = append(args, "-movflags", "+faststart+use_metadata_tags")
 		}
-		args = append(args, "-progress", "pipe:1", opts.Destination)
+		args = append(args, "-progress", "pipe:1", destPath)
 		return args
 	}
 
 	if hwEncoder != "" {
-		if err := runProgress(ctx, ffmpeg, buildExportArgs(true), outputDuration, opts.Progress); err == nil {
+		if err := runProgress(ctx, ffmpeg, buildExportArgs(true, 0, opts.Input, opts.Destination), outputDuration, opts.Progress); err == nil {
 			return nil
 		} else if ctx.Err() != nil {
 			return err
@@ -802,12 +837,345 @@ func Export(ctx context.Context, opts ExportOptions) error {
 			opts.Progress(0)
 		}
 	}
-	return runProgress(ctx, ffmpeg, buildExportArgs(false), outputDuration, opts.Progress)
+
+	if opts.TwoPass && opts.VideoBitrateKbps != nil && (encoder == "libx264" || encoder == "libx265") {
+		passDir, mkErr := MkdirWork("acaycut-2pass-*")
+		if mkErr != nil {
+			return fmt.Errorf("无法创建 2-Pass 临时目录：%w", mkErr)
+		}
+		defer os.RemoveAll(passDir)
+		absIn, err1 := filepath.Abs(opts.Input)
+		if err1 != nil {
+			return fmt.Errorf("无法解析 2-Pass 输入路径：%w", err1)
+		}
+		absOut, err2 := filepath.Abs(opts.Destination)
+		if err2 != nil {
+			return fmt.Errorf("无法解析 2-Pass 输出路径：%w", err2)
+		}
+		p1Prog := func(p float64) {
+			if opts.Progress != nil {
+				opts.Progress(p * 0.30)
+			}
+		}
+		p2Prog := func(p float64) {
+			if opts.Progress != nil {
+				opts.Progress(0.30 + p*0.70)
+			}
+		}
+		if err := runProgressInDir(ctx, ffmpeg, passDir, buildExportArgs(false, 1, absIn, absOut), outputDuration, p1Prog); err != nil {
+			return err
+		}
+		return runProgressInDir(ctx, ffmpeg, passDir, buildExportArgs(false, 2, absIn, absOut), outputDuration, p2Prog)
+	}
+
+	return runProgress(ctx, ffmpeg, buildExportArgs(false, 0, opts.Input, opts.Destination), outputDuration, opts.Progress)
 }
 
-var ssimRe = regexp.MustCompile(`All:([0-9]+(?:\.[0-9]+)?)`)
+func buildVideoFilters(info VideoInfo, seg ClipSegment, opts ExportOptions, deintFilter string) ([]string, error) {
+	cx, cy, cw, ch, err := CropPixels(seg.Crop, info.Width, info.Height)
+	if err != nil {
+		return nil, err
+	}
+	outputDuration := seg.OutputDuration()
+	var filters []string
+	if deintFilter != "" {
+		filters = append(filters, deintFilter)
+	}
+	curW, curH := info.Width, info.Height
+	curSAR := info.SampleAspectRatio
+	if curSAR <= 0 {
+		curSAR = 1
+	}
+	if cw > 0 && ch > 0 {
+		filters = append(filters, fmt.Sprintf("crop=%d:%d:%d:%d", cw, ch, cx, cy))
+		curW, curH = cw, ch
+	}
+	filters = append(filters, colorFilters(info)...)
+
+	switch seg.Rotation {
+	case 90:
+		filters = append(filters, "transpose=1")
+		curW, curH = curH, curW
+		curSAR = 1.0 / curSAR
+	case 180:
+		filters = append(filters, "hflip,vflip")
+	case 270:
+		filters = append(filters, "transpose=2")
+		curW, curH = curH, curW
+		curSAR = 1.0 / curSAR
+	}
+	if seg.Mirror {
+		filters = append(filters, "hflip")
+	}
+
+	if opts.OutputWidth > 0 && opts.OutputHeight > 0 {
+		w := max(2, opts.OutputWidth-opts.OutputWidth%2)
+		h := max(2, opts.OutputHeight-opts.OutputHeight%2)
+		filters = append(filters, fmt.Sprintf("scale=%d:%d", w, h))
+		if opts.SquarePixels {
+			filters = append(filters, "setsar=1")
+		}
+	} else {
+		nonSquare := math.Abs(curSAR-1) > 0.01
+		needsSquare := nonSquare && (opts.PreserveDisplayAspect || opts.MaxEdge > 0)
+		dispW := float64(curW)
+		dispH := float64(curH)
+		if needsSquare {
+			dispW = float64(curW) * curSAR
+		}
+		scale := 1.0
+		if opts.MaxEdge > 0 && math.Max(dispW, dispH) > float64(opts.MaxEdge) {
+			scale = float64(opts.MaxEdge) / math.Max(dispW, dispH)
+		}
+		if needsSquare || scale < 0.9999 {
+			w := max(2, int(math.Floor(dispW*scale/2))*2)
+			h := max(2, int(math.Floor(dispH*scale/2))*2)
+			filters = append(filters, fmt.Sprintf("scale=%d:%d", w, h))
+			if needsSquare {
+				filters = append(filters, "setsar=1")
+			}
+		}
+	}
+
+	if math.Abs(seg.Speed-1) > 1e-6 {
+		filters = append(filters, "setpts=PTS/"+numStr(seg.Speed))
+	}
+	if seg.FadeIn > 0 {
+		filters = append(filters, fmt.Sprintf("fade=t=in:st=0:d=%s", numStr(seg.FadeIn)))
+	}
+	if seg.FadeOut > 0 {
+		filters = append(filters, fmt.Sprintf("fade=t=out:st=%s:d=%s", numStr(math.Max(0, outputDuration-seg.FadeOut)), numStr(seg.FadeOut)))
+	}
+	return filters, nil
+}
+
+func buildTwoPassArgs(encoder string, pass int, disableTurbo bool) []string {
+	if encoder == "libx265" {
+		switch pass {
+		case 1:
+			if !disableTurbo {
+				return []string{"-x265-params", "pass=1:stats=x265_2pass.log:no-slow-firstpass=1:log-level=error"}
+			}
+			return []string{"-x265-params", "pass=1:stats=x265_2pass.log:log-level=error"}
+		case 2:
+			return []string{"-x265-params", "pass=2:stats=x265_2pass.log:log-level=error"}
+		default:
+			return []string{"-x265-params", "log-level=error"}
+		}
+	}
+	if encoder == "libx264" && (pass == 1 || pass == 2) {
+		args := []string{"-pass", strconv.Itoa(pass), "-passlogfile", "x264_2pass"}
+		if pass == 1 && disableTurbo {
+			args = append(args, "-fastfirstpass", "0")
+		}
+		return args
+	}
+	return nil
+}
+
+func buildAudioExportArgs(info VideoInfo, format string, opts ExportOptions, audioFilters []string) []string {
+	baseRate := opts.AudioBitrateKbps
+	if baseRate <= 0 {
+		baseRate = 160
+	}
+	if baseRate < 64 {
+		baseRate = 64
+	}
+	allowDownmix := opts.AudioChannels == 2
+
+	if len(info.AudioStreams) > 1 {
+		var args []string
+		hasFilters := len(audioFilters) > 0
+		if hasFilters {
+			args = append(args, "-af", strings.Join(audioFilters, ","))
+		}
+		for i, st := range info.AudioStreams {
+			trackRate, trackCh := RecommendedAudioBitrateKbps(baseRate, st.Channels, allowDownmix)
+			stKbps := 0.0
+			if st.Bitrate != nil && *st.Bitrate > 0 {
+				stKbps = *st.Bitrate / 1000.0
+			}
+			canCopyTrack := !hasFilters && CanCopyAudioCodec(st.Codec, format) && trackCh == 0 &&
+				(opts.CopyAudio || opts.AudioBitrateKbps == 0 || (stKbps > 0 && stKbps <= float64(trackRate)))
+			if canCopyTrack {
+				args = append(args, fmt.Sprintf("-c:a:%d", i), "copy")
+			} else {
+				if stKbps > 0 && stKbps < float64(trackRate) && trackCh == 0 {
+					capped := int(math.Round(stKbps))
+					if capped < 64 {
+						capped = 64
+					}
+					trackRate = min(trackRate, capped)
+				}
+				args = append(args, fmt.Sprintf("-c:a:%d", i), "aac", fmt.Sprintf("-b:a:%d", i), fmt.Sprintf("%dk", trackRate))
+				if trackCh > 0 && (st.Channels == 0 || st.Channels > trackCh) {
+					args = append(args, fmt.Sprintf("-ac:a:%d", i), strconv.Itoa(trackCh))
+				}
+			}
+		}
+		return args
+	}
+
+	audioRate := baseRate
+	maxAudioRate := 320
+	if info.AudioChannels > 2 && opts.AudioChannels == 0 {
+		maxAudioRate = 512
+	}
+	if audioRate > maxAudioRate {
+		audioRate = maxAudioRate
+	}
+	canStreamCopyAudio := opts.CopyAudio || (len(audioFilters) == 0 && opts.AudioBitrateKbps == 0 && opts.AudioChannels == 0 && info.CanCopyAudio(format))
+	var args []string
+	if !canStreamCopyAudio && len(audioFilters) > 0 {
+		args = append(args, "-af", strings.Join(audioFilters, ","))
+	}
+	if canStreamCopyAudio {
+		args = append(args, "-c:a", "copy")
+	} else {
+		args = append(args, "-c:a", "aac", "-b:a", fmt.Sprintf("%dk", audioRate))
+		if opts.AudioChannels > 0 && (info.AudioChannels == 0 || info.AudioChannels > opts.AudioChannels) {
+			args = append(args, "-ac", strconv.Itoa(opts.AudioChannels))
+		}
+	}
+	return args
+}
+
+func buildSubtitleExportArgs(info VideoInfo, format string, preserve bool) (mapArgs []string, codecArgs []string) {
+	if !preserve {
+		return nil, nil
+	}
+	if format == "mkv" {
+		if len(info.SubtitleStreams) == 0 {
+			return []string{"-map", "0:s?"}, []string{"-c:s", "copy"}
+		}
+		// Map each subtitle explicitly so MP4-native mov_text (tx3g), which Matroska cannot
+		// carry, is converted to SRT while every other track is passed through untouched.
+		codecArgs = []string{"-c:s", "copy"}
+		for outIdx, st := range info.SubtitleStreams {
+			mapArgs = append(mapArgs, "-map", fmt.Sprintf("0:%d", st.Index))
+			switch strings.ToLower(strings.TrimSpace(st.Codec)) {
+			case "mov_text", "tx3g":
+				codecArgs = append(codecArgs, fmt.Sprintf("-c:s:%d", outIdx), "srt")
+			}
+		}
+		return mapArgs, codecArgs
+	}
+	if format == "mp4" || format == "mov" {
+		textSubs := info.TextSubtitleStreams()
+		if len(textSubs) == 0 {
+			return nil, nil
+		}
+		for _, st := range textSubs {
+			mapArgs = append(mapArgs, "-map", fmt.Sprintf("0:%d", st.Index))
+		}
+		return mapArgs, []string{"-c:s", "mov_text"}
+	}
+	return nil, nil
+}
+
+var (
+	idetMultiRe  = regexp.MustCompile(`Multi frame detection:\s*TFF:\s*(\d+)\s*BFF:\s*(\d+)\s*Progressive:\s*(\d+)\s*Undetermined:\s*(\d+)`)
+	idetSingleRe = regexp.MustCompile(`Single frame detection:\s*TFF:\s*(\d+)\s*BFF:\s*(\d+)\s*Progressive:\s*(\d+)\s*Undetermined:\s*(\d+)`)
+)
+
+// DetectInterlaced runs a fast FFmpeg idet pixel-level comb/interlace check on up to 2 short
+// bursts for videos whose container field_order is missing or unknown.
+func DetectInterlaced(ctx context.Context, videoPath string, info VideoInfo) (bool, error) {
+	if info.IsInterlaced() {
+		return true, nil
+	}
+	if info.Duration <= 0 || videoPath == "" {
+		return false, nil
+	}
+	ffmpeg, err := Resolve("ffmpeg")
+	if err != nil {
+		return false, err
+	}
+	fractions := []float64{0.25, 0.70}
+	if info.Duration < 3 {
+		fractions = []float64{0.20}
+	}
+	var totalTFF, totalBFF, totalProg int
+	for _, f := range fractions {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		ts := math.Max(0, info.Duration*f)
+		_, stderr, runErr := runCapture(ctx, ffmpeg,
+			"-hide_banner", "-loglevel", "info", "-nostdin",
+			"-ss", numStr(ts),
+			"-i", videoPath,
+			"-map", "0:v:0",
+			"-frames:v", "36",
+			"-vf", "idet",
+			"-an", "-sn", "-f", "null", os.DevNull,
+		)
+		if runErr != nil {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			continue
+		}
+		m := idetMultiRe.FindStringSubmatch(stderr)
+		if len(m) < 4 {
+			m = idetSingleRe.FindStringSubmatch(stderr)
+		}
+		if len(m) >= 4 {
+			tff, _ := strconv.Atoi(m[1])
+			bff, _ := strconv.Atoi(m[2])
+			prog, _ := strconv.Atoi(m[3])
+			totalTFF += tff
+			totalBFF += bff
+			totalProg += prog
+		}
+	}
+	interlacedFrames := totalTFF + totalBFF
+	known := interlacedFrames + totalProg
+	if known == 0 {
+		return false, nil
+	}
+	return interlacedFrames >= 6 && float64(interlacedFrames)/float64(known) >= 0.35, nil
+}
+
+var (
+	ssimRe      = regexp.MustCompile(`All:([0-9]+(?:\.[0-9]+)?)`)
+	ssimNamedRe = regexp.MustCompile(`\[ssim@s(\d+)\s+@[^\]]+\][^\n]*All:([0-9]+(?:\.[0-9]+)?)`)
+)
 
 func AnalyzeSlimming(ctx context.Context, input string, info VideoInfo, profile int, encoder string, copyAudio bool, useGPU bool, gpu GPUInfo, maxWorkers int, onProgress func(completed, total int)) (SlimmingPlan, error) {
+	return AnalyzeSlimmingWithUpdates(ctx, input, info, profile, encoder, copyAudio, useGPU, gpu, maxWorkers, onProgress, nil)
+}
+
+func AnalyzeSlimmingWithUpdates(
+	ctx context.Context,
+	input string,
+	info VideoInfo,
+	profile int,
+	encoder string,
+	copyAudio bool,
+	useGPU bool,
+	gpu GPUInfo,
+	maxWorkers int,
+	onProgress func(completed, total int),
+	onPartial func(SlimmingPlan),
+) (SlimmingPlan, error) {
+	return AnalyzeSlimmingWithScan(ctx, input, info, profile, encoder, copyAudio, useGPU, gpu, maxWorkers, onProgress, onPartial, nil)
+}
+
+func AnalyzeSlimmingWithScan(
+	ctx context.Context,
+	input string,
+	info VideoInfo,
+	profile int,
+	encoder string,
+	copyAudio bool,
+	useGPU bool,
+	gpu GPUInfo,
+	maxWorkers int,
+	onProgress func(completed, total int),
+	onPartial func(SlimmingPlan),
+	onScan func(SlimScanEvent),
+) (SlimmingPlan, error) {
 	if info.IsHDR() || info.DolbyVisionProfile > 0 {
 		return SlimmingPlan{}, errors.New("智能瘦身当前只分析 SDR 视频；HDR / Dolby Vision 请使用压缩工具转换为 SDR。")
 	}
@@ -826,9 +1194,17 @@ func AnalyzeSlimming(ctx context.Context, input string, info VideoInfo, profile 
 		threshold = 0.980
 	}
 	crfs := []int{18, 22, 26, 30, 34, 38}
-	sampleDuration := math.Min(2.5, math.Max(0.25, info.Duration/4))
+	sampleDuration := math.Min(1.0, math.Max(0.25, info.Duration/5))
 	lastStart := math.Max(0, info.Duration-sampleDuration)
-	fractions := []float64{0.03, 0.17, 0.31, 0.45, 0.59, 0.73, 0.91}
+	var fractions []float64
+	switch {
+	case info.Duration <= 15:
+		fractions = []float64{0.10, 0.50, 0.88}
+	case info.Duration <= 120:
+		fractions = []float64{0.06, 0.27, 0.49, 0.71, 0.91}
+	default:
+		fractions = []float64{0.03, 0.17, 0.31, 0.45, 0.59, 0.73, 0.91}
+	}
 	seenStart := map[int64]bool{}
 	var sampleStarts []float64
 	for _, f := range fractions {
@@ -837,6 +1213,14 @@ func AnalyzeSlimming(ctx context.Context, input string, info VideoInfo, profile 
 		if !seenStart[key] {
 			seenStart[key] = true
 			sampleStarts = append(sampleStarts, st)
+		}
+	}
+	sampleDurMs := int64(math.Round(sampleDuration * 1000))
+
+	needDeint := info.IsInterlaced()
+	if !needDeint && !strings.EqualFold(strings.TrimSpace(info.FieldOrder), "progressive") {
+		if det, _ := DetectInterlaced(ctx, input, info); det {
+			needDeint = true
 		}
 	}
 
@@ -859,20 +1243,29 @@ func AnalyzeSlimming(ctx context.Context, input string, info VideoInfo, profile 
 		resolutions = append(resolutions, resCand{w: squareW, h: squareH, square: true})
 	}
 
-	work, err := os.MkdirTemp("", "acaycut-slim-analysis-*")
-	if err != nil {
-		return SlimmingPlan{}, err
-	}
-	defer os.RemoveAll(work)
-
+	fp, hasFP := statFingerprint(input)
 	hwEncoder := ""
 	if useGPU && gpu.Available() {
 		hwEncoder = gpu.EncoderFor(encoder)
 	}
-	workers := runtime.NumCPU()
-	if workers < 4 {
-		workers = 4
+	makeEvalCacheKey := func(preset string) slimEvalKey {
+		return slimEvalKey{
+			fp:          fp,
+			encoder:     encoder,
+			preset:      preset,
+			deinterlace: needDeint,
+			useGPU:      useGPU && hwEncoder != "",
+			hwEncoder:   hwEncoder,
+			sampleCount: len(sampleStarts),
+			sampleDurMs: sampleDurMs,
+		}
 	}
+
+	cpuCount := runtime.NumCPU()
+	if cpuCount < 1 {
+		cpuCount = 1
+	}
+	workers := cpuCount
 	if maxWorkers > 0 {
 		workers = maxWorkers
 	}
@@ -883,217 +1276,360 @@ func AnalyzeSlimming(ctx context.Context, input string, info VideoInfo, profile 
 		workers = 1
 	}
 
+	var candWork string
+	ensureCandWork := func() (string, error) {
+		if candWork != "" {
+			return candWork, nil
+		}
+		dir, mkErr := MkdirWork("acaycut-slim-cand-*")
+		if mkErr != nil {
+			return "", mkErr
+		}
+		candWork = dir
+		return candWork, nil
+	}
+	defer func() {
+		if candWork != "" {
+			_ = os.RemoveAll(candWork)
+		}
+	}()
+
 	var best *SlimmingPlan
-	maxStepsPerRes := 3
+	var verifiedBest *SlimmingPlan
+	maxStepsPerRes := 5
 	total := maxStepsPerRes * len(sampleStarts) * len(resolutions)
 	var completed int64
+	reportDone := func(delta int64) {
+		done := int(atomic.AddInt64(&completed, delta))
+		if onProgress != nil {
+			if done > total {
+				done = total
+			}
+			onProgress(done, total)
+		}
+	}
+
+	var scanMu sync.Mutex
+	scanState := SlimScanEvent{
+		Phase:           "extracting",
+		ActiveSampleIdx: -1,
+		Samples:         make([]SlimSampleInfo, len(sampleStarts)),
+	}
+	for i, st := range sampleStarts {
+		scanState.Samples[i] = SlimSampleInfo{
+			Index:    i,
+			Start:    st,
+			Duration: sampleDuration,
+			Status:   SlimSamplePending,
+		}
+	}
+	passedCRFSet := map[int]bool{}
+	failedCRFSet := map[int]bool{}
+
+	emitScan := func(mutate func(*SlimScanEvent)) {
+		if onScan == nil {
+			return
+		}
+		scanMu.Lock()
+		if mutate != nil {
+			mutate(&scanState)
+		}
+		snap := scanState
+		snap.Samples = append([]SlimSampleInfo(nil), scanState.Samples...)
+		if len(passedCRFSet) > 0 {
+			snap.PassedCRFs = make([]int, 0, len(passedCRFSet))
+			for c := range passedCRFSet {
+				snap.PassedCRFs = append(snap.PassedCRFs, c)
+			}
+			sort.Ints(snap.PassedCRFs)
+		}
+		if len(failedCRFSet) > 0 {
+			snap.FailedCRFs = make([]int, 0, len(failedCRFSet))
+			for c := range failedCRFSet {
+				snap.FailedCRFs = append(snap.FailedCRFs, c)
+			}
+			sort.Ints(snap.FailedCRFs)
+		}
+		scanMu.Unlock()
+		onScan(snap)
+	}
+
+	updateBestMetrics := func(plan *SlimmingPlan) {
+		if plan == nil {
+			return
+		}
+		saving := 0.0
+		if info.SourceBytes > 0 {
+			saving = 100.0 * (1.0 - float64(plan.EstimatedBytes)/float64(info.SourceBytes))
+		}
+		emitScan(func(ev *SlimScanEvent) {
+			ev.BestCRF = plan.CRF
+			ev.BestSavingPct = saving
+		})
+	}
 
 	for ri, res := range resolutions {
-		sampleFilters := "fps=12,format=yuv420p"
+		var filterParts []string
+		if needDeint {
+			filterParts = append(filterParts, "bwdif=mode=send_frame:parity=auto:deint=interlaced")
+		}
+		effW, effH := info.Width, info.Height
 		if res.square {
-			sampleFilters = fmt.Sprintf("scale=%d:%d,setsar=1,fps=12,format=yuv420p", res.w, res.h)
+			filterParts = append(filterParts, fmt.Sprintf("scale=%d:%d", res.w, res.h), "setsar=1")
+			effW, effH = res.w, res.h
 		}
-		type refSample struct {
-			path     string
-			duration float64
-			start    float64
-		}
-		refResults := make([]refSample, len(sampleStarts))
-		refErrs := make([]error, len(sampleStarts))
-		sem := make(chan struct{}, workers)
-		var refWG sync.WaitGroup
-		for si, start := range sampleStarts {
-			refWG.Add(1)
-			go func(si int, start float64) {
-				defer refWG.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				if ctx.Err() != nil {
-					refErrs[si] = ctx.Err()
-					return
-				}
-				refPath := filepath.Join(work, fmt.Sprintf("reference-%d-%d.mkv", ri, si))
-				encodeRef := func(tryHW bool) error {
-					args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y"}
-					if tryHW && gpu.HWAccel != "" {
-						args = append(args, "-hwaccel", gpu.HWAccel)
-					}
-					args = append(args,
-						"-ss", numStr(start), "-i", input, "-t", numStr(sampleDuration),
-						"-map", "0:v:0", "-an", "-vf", sampleFilters,
-						"-c:v", "libx264", "-qp", "0", "-preset", "ultrafast", "-pix_fmt", "yuv420p", refPath,
-					)
-					_, err := runStdout(ctx, ffmpeg, args...)
-					return err
-				}
-				if err := encodeRef(useGPU); err != nil {
-					if useGPU && ctx.Err() == nil {
-						if err2 := encodeRef(false); err2 != nil {
-							refErrs[si] = err2
-							return
-						}
-					} else {
-						refErrs[si] = err
-						return
-					}
-				}
-				if st, err := os.Stat(refPath); err == nil && st.Size() > 0 {
-					refResults[si] = refSample{path: refPath, duration: sampleDuration, start: start}
-				}
-			}(si, start)
-		}
-		refWG.Wait()
-		var sourceSamples []refSample
-		for si, rErr := range refErrs {
-			if rErr != nil {
-				return SlimmingPlan{}, rErr
-			}
-			if refResults[si].path != "" {
-				sourceSamples = append(sourceSamples, refResults[si])
-			}
-		}
-		if len(sourceSamples) < 2 {
-			continue
-		}
+		filterParts = append(filterParts, "fps=12", "format=yuv420p")
+		sampleFilters := strings.Join(filterParts, ",")
+		useRawY4M := int64(effW)*int64(effH) <= 1920*1080
 
-		evalCRF := func(crf int) (*SlimmingPlan, bool, error) {
-			type sampleEval struct {
-				ssim  float64
-				bytes int64
-				dur   float64
-				err   error
+		var (
+			refsLoaded    bool
+			sourceSamples []slimRefSample
+			sampleOrder   []int
+			releaseRefs   func()
+		)
+		var ephemeralRefDir string
+		defer func(dir *string, rel *func()) {
+			if *rel != nil {
+				(*rel)()
 			}
-			crfCtx, cancelCRF := context.WithCancel(ctx)
-			defer cancelCRF()
-			evals := make([]sampleEval, len(sourceSamples))
-			var failedFloor atomic.Bool
-			var wg sync.WaitGroup
-			for si, sample := range sourceSamples {
-				wg.Add(1)
-				go func(si int, sample refSample) {
-					defer wg.Done()
+			if *dir != "" {
+				_ = os.RemoveAll(*dir)
+			}
+		}(&ephemeralRefDir, &releaseRefs)
+
+		ensureRefs := func() error {
+			if refsLoaded {
+				return nil
+			}
+			refKey := slimRefKey{
+				fp:          fp,
+				resW:        res.w,
+				resH:        res.h,
+				square:      res.square,
+				deinterlace: needDeint,
+				sampleCount: len(sampleStarts),
+				sampleDurMs: sampleDurMs,
+			}
+			if hasFP {
+				if cachedSamples, cachedOrder, rel, ok := acquireCachedSlimRefs(refKey); ok {
+					sourceSamples = cachedSamples
+					sampleOrder = cachedOrder
+					releaseRefs = rel
+					refsLoaded = true
+					return nil
+				}
+			}
+			emitScan(func(ev *SlimScanEvent) {
+				ev.Phase = "extracting"
+				ev.CurrentCRF = 0
+				ev.ActiveSampleIdx = 0
+				if len(sampleStarts) > 0 {
+					ev.ActiveTimestamp = sampleStarts[0]
+				}
+				for i := range ev.Samples {
+					ev.Samples[i].Status = SlimSamplePending
+					ev.Samples[i].SSIM = 0
+				}
+			})
+			refDir, mkErr := MkdirWork("acaycut-slim-ref-*")
+			if mkErr != nil {
+				return mkErr
+			}
+			refResults := make([]slimRefSample, len(sampleStarts))
+			refErrs := make([]error, len(sampleStarts))
+			refThreads := max(1, cpuCount/workers)
+			sem := make(chan struct{}, workers)
+			var refWG sync.WaitGroup
+			for si, start := range sampleStarts {
+				refWG.Add(1)
+				go func(si int, start float64) {
+					defer refWG.Done()
 					sem <- struct{}{}
 					defer func() { <-sem }()
-					if crfCtx.Err() != nil {
-						evals[si].err = crfCtx.Err()
+					if ctx.Err() != nil {
+						refErrs[si] = ctx.Err()
 						return
 					}
-					candPath := filepath.Join(work, fmt.Sprintf("candidate-%d-%d-%d.mkv", ri, crf, si))
-					encodeSample := func(tryHW bool) error {
-						args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y"}
+					emitScan(func(ev *SlimScanEvent) {
+						ev.Phase = "extracting"
+						ev.ActiveSampleIdx = si
+						ev.ActiveTimestamp = start
+						if si < len(ev.Samples) {
+							ev.Samples[si].Status = SlimSampleExtracting
+						}
+					})
+					ext := ".mkv"
+					if useRawY4M {
+						ext = ".y4m"
+					}
+					refPath := filepath.Join(refDir, fmt.Sprintf("reference-%d-%d%s", ri, si, ext))
+					extractRef := func(tryHW bool) error {
+						args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", strconv.Itoa(refThreads)}
 						if tryHW && gpu.HWAccel != "" {
 							args = append(args, "-hwaccel", gpu.HWAccel)
 						}
 						args = append(args,
-							"-ss", numStr(sample.start), "-i", input, "-t", numStr(sample.duration),
+							"-ss", numStr(start), "-i", input, "-t", numStr(sampleDuration),
 							"-map", "0:v:0", "-an", "-vf", sampleFilters,
 						)
-						if tryHW && hwEncoder != "" {
-							args = append(args, gpuEncodeArgs(gpu.Backend, hwEncoder, "fast", crf, nil, nil)...)
+						if useRawY4M {
+							args = append(args, "-f", "yuv4mpegpipe", refPath)
 						} else {
-							args = append(args, "-c:v", encoder, "-preset", "medium", "-crf", strconv.Itoa(crf))
+							args = append(args, "-c:v", "libx264", "-qp", "0", "-preset", "ultrafast", "-pix_fmt", "yuv420p", refPath)
 						}
-						args = append(args, candPath)
-						_, err := runStdout(crfCtx, ffmpeg, args...)
+						_, err := runStdout(ctx, ffmpeg, args...)
 						return err
 					}
-					if hwEncoder != "" {
-						if err := encodeSample(true); err != nil {
-							if crfCtx.Err() != nil {
-								evals[si].err = err
+					if err := extractRef(useGPU); err != nil {
+						if useGPU && ctx.Err() == nil {
+							if err2 := extractRef(false); err2 != nil {
+								refErrs[si] = err2
 								return
 							}
-							if err2 := encodeSample(false); err2 != nil {
-								evals[si].err = err2
-								return
-							}
-						}
-					} else {
-						if err := encodeSample(false); err != nil {
-							evals[si].err = err
+						} else {
+							refErrs[si] = err
 							return
 						}
 					}
-
-					_, stderrText, err := runCapture(crfCtx, ffmpeg,
-						"-hide_banner", "-nostdin",
-						"-i", sample.path, "-i", candPath,
-						"-lavfi", "ssim", "-f", "null", "-",
-					)
-					if err != nil {
-						evals[si].err = err
-						return
-					}
-					m := ssimRe.FindStringSubmatch(stderrText)
-					if len(m) < 2 {
-						evals[si].err = errors.New("FFmpeg 没有返回可用的 SSIM 样本结果。")
-						return
-					}
-					ssim, err := strconv.ParseFloat(m[1], 64)
-					if err != nil {
-						evals[si].err = errors.New("FFmpeg 没有返回可用的 SSIM 样本结果。")
-						return
-					}
-					var sz int64
-					if st, err := os.Stat(candPath); err == nil {
-						sz = st.Size()
-					}
-					evals[si] = sampleEval{ssim: ssim, bytes: sz, dur: sample.duration}
-					done := int(atomic.AddInt64(&completed, 1))
-					if onProgress != nil {
-						if done > total {
-							done = total
+					if st, err := os.Stat(refPath); err == nil && st.Size() > 0 {
+						complexity := float64(st.Size())
+						if useRawY4M {
+							complexity = measureY4MComplexity(refPath)
 						}
-						onProgress(done, total)
+						refResults[si] = slimRefSample{
+							path:       refPath,
+							duration:   sampleDuration,
+							start:      start,
+							complexity: complexity,
+							isRawY4M:   useRawY4M,
+						}
+						emitScan(func(ev *SlimScanEvent) {
+							if si < len(ev.Samples) {
+								ev.Samples[si].Status = SlimSamplePending
+							}
+						})
 					}
-					if ssim+1e-9 < threshold-0.003 {
-						failedFloor.Store(true)
-						cancelCRF()
-					}
-				}(si, sample)
+				}(si, start)
 			}
-			wg.Wait()
+			refWG.Wait()
+			for _, rErr := range refErrs {
+				if rErr != nil {
+					_ = os.RemoveAll(refDir)
+					return rErr
+				}
+			}
+			for _, r := range refResults {
+				if r.path != "" {
+					sourceSamples = append(sourceSamples, r)
+				}
+			}
+			if len(sourceSamples) < 2 {
+				_ = os.RemoveAll(refDir)
+				refsLoaded = true
+				return nil
+			}
+			sampleOrder = make([]int, len(sourceSamples))
+			for i := range sourceSamples {
+				sampleOrder[i] = i
+			}
+			sort.SliceStable(sampleOrder, func(i, j int) bool {
+				return sourceSamples[sampleOrder[i]].complexity > sourceSamples[sampleOrder[j]].complexity
+			})
+			if hasFP {
+				releaseRefs = putAndAcquireCachedSlimRefs(refKey, refDir, sourceSamples, sampleOrder)
+			} else {
+				ephemeralRefDir = refDir
+			}
+			refsLoaded = true
+			return nil
+		}
 
-			if ctx.Err() != nil {
-				return nil, false, ctx.Err()
+		encodeCand := func(evalCtx context.Context, sample slimRefSample, crf int, preset string, candPath string, threads int) error {
+			gpuPreset := "fast"
+			if preset == "medium" || preset == "slow" {
+				gpuPreset = preset
 			}
-			if failedFloor.Load() {
-				return nil, false, nil
+			runOne := func(tryHW bool) error {
+				args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y"}
+				if !sample.isRawY4M && tryHW && gpu.HWAccel != "" {
+					args = append(args, "-hwaccel", gpu.HWAccel)
+				}
+				args = append(args, "-i", sample.path, "-map", "0:v:0", "-an")
+				if tryHW && hwEncoder != "" {
+					args = append(args, gpuEncodeArgs(gpu.Backend, hwEncoder, gpuPreset, crf, nil, nil)...)
+				} else {
+					args = append(args, "-c:v", encoder, "-preset", preset, "-crf", strconv.Itoa(crf), "-pix_fmt", "yuv420p")
+					if threads > 0 {
+						args = append(args, "-threads", strconv.Itoa(threads))
+					} else {
+						args = append(args, "-threads", "0")
+					}
+					if encoder == "libx265" {
+						x265Params := "log-level=error"
+						if threads > 0 {
+							x265Params += fmt.Sprintf(":pools=%d", threads)
+						}
+						args = append(args, "-x265-params", x265Params)
+					}
+				}
+				args = append(args, candPath)
+				_, err := runStdout(evalCtx, ffmpeg, args...)
+				return err
 			}
-			var sims []float64
+			if hwEncoder != "" {
+				if err := runOne(true); err != nil {
+					if evalCtx.Err() != nil {
+						return err
+					}
+					return runOne(false)
+				}
+				return nil
+			}
+			return runOne(false)
+		}
+
+		buildPlan := func(crf int, vals []slimSampleVal) (*SlimmingPlan, bool) {
+			if len(vals) == 0 {
+				return nil, false
+			}
+			avg, minS := 0.0, vals[0].ssim
 			var encodedBytes int64
 			measuredSec := 0.0
-			for _, ev := range evals {
-				if ev.err != nil {
-					return nil, false, ev.err
+			for _, v := range vals {
+				avg += v.ssim
+				if v.ssim < minS {
+					minS = v.ssim
 				}
-				sims = append(sims, ev.ssim)
-				encodedBytes += ev.bytes
-				measuredSec += ev.dur
+				encodedBytes += v.bytes
+				measuredSec += v.dur
 			}
-			avg, minS := 0.0, sims[0]
-			for _, v := range sims {
-				avg += v
-				if v < minS {
-					minS = v
-				}
-			}
-			avg /= float64(len(sims))
+			avg /= float64(len(vals))
 			if avg+1e-9 < threshold || minS+1e-9 < threshold-0.003 {
-				return nil, false, nil
+				return nil, false
 			}
 			videoBytes := int64(float64(encodedBytes) / math.Max(0.001, measuredSec) * info.Duration)
 			audioBPS := 0.0
 			if info.HasAudio {
-				if copyAudio && info.AudioBitrate != nil {
-					audioBPS = *info.AudioBitrate
+				if copyAudio {
+					audioBPS = info.TotalAudioBitrateBps(160)
+				} else if len(info.AudioStreams) > 0 {
+					for _, st := range info.AudioStreams {
+						rec, _ := RecommendedAudioBitrateKbps(160, st.Channels, false)
+						if st.Bitrate != nil && *st.Bitrate > 0 && *st.Bitrate < float64(rec)*1000.0 {
+							audioBPS += *st.Bitrate
+						} else {
+							audioBPS += float64(rec) * 1000.0
+						}
+					}
 				} else {
-					audioBPS = 160_000
+					targetAudioKbps, _ := RecommendedAudioBitrateKbps(160, info.AudioChannels, false)
+					audioBPS = float64(targetAudioKbps) * 1000.0
 				}
 			}
 			audioBytes := int64(audioBPS / 8.0 * info.Duration)
 			estimate := videoBytes + audioBytes
-			plan := SlimmingPlan{
+			return &SlimmingPlan{
 				CRF:              crf,
 				AverageSSIM:      avg,
 				MinimumSSIM:      minS,
@@ -1102,41 +1638,396 @@ func AnalyzeSlimming(ctx context.Context, input string, info VideoInfo, profile 
 				OutputWidth:      res.w,
 				OutputHeight:     res.h,
 				SquarePixels:     res.square,
-			}
-			return &plan, true, nil
+			}, true
 		}
 
+		evalCRF := func(crf int, preset, phase string) (*SlimmingPlan, bool, error) {
+			evalCacheKey := makeEvalCacheKey(preset)
+			nExpected := len(sampleStarts)
+			if refsLoaded && len(sourceSamples) > 0 {
+				nExpected = len(sourceSamples)
+			}
+
+			emitScan(func(ev *SlimScanEvent) {
+				ev.Phase = phase
+				ev.CurrentCRF = crf
+				ev.ActiveSampleIdx = -1
+				for i := range ev.Samples {
+					ev.Samples[i].Status = SlimSamplePending
+					ev.Samples[i].SSIM = 0
+				}
+			})
+
+			// Fast path: check per-sample cache before touching ffmpeg or extracting references.
+			if hasFP && nExpected >= 2 {
+				cachedVals := make([]slimSampleVal, nExpected)
+				hitCount := 0
+				for si := 0; si < nExpected; si++ {
+					if v, ok := getCachedSlimSample(evalCacheKey, slimSampleKey{resIdx: ri, crf: crf, sample: si}); ok {
+						cachedVals[si] = v
+						hitCount++
+						passedSample := v.ssim+1e-9 >= threshold-0.003
+						emitScan(func(ev *SlimScanEvent) {
+							if si < len(ev.Samples) {
+								ev.Samples[si].SSIM = v.ssim
+								if passedSample {
+									ev.Samples[si].Status = SlimSamplePassed
+								} else {
+									ev.Samples[si].Status = SlimSampleFailed
+								}
+							}
+							ev.ActiveSampleIdx = si
+							if si < len(sampleStarts) {
+								ev.ActiveTimestamp = sampleStarts[si]
+							}
+							ev.LatestSSIM = v.ssim
+						})
+						if !passedSample {
+							reportDone(int64(nExpected))
+							return nil, false, nil
+						}
+					}
+				}
+				if hitCount == nExpected {
+					reportDone(int64(nExpected))
+					plan, ok := buildPlan(crf, cachedVals)
+					return plan, ok, nil
+				}
+			}
+
+			if err := ensureRefs(); err != nil {
+				return nil, false, err
+			}
+			if len(sourceSamples) < 2 {
+				return nil, false, nil
+			}
+
+			n := len(sourceSamples)
+			vals := make([]slimSampleVal, n)
+			have := make([]bool, n)
+			var missing []int
+			for _, si := range sampleOrder {
+				if hasFP {
+					if v, ok := getCachedSlimSample(evalCacheKey, slimSampleKey{resIdx: ri, crf: crf, sample: si}); ok {
+						vals[si] = v
+						have[si] = true
+						passedSample := v.ssim+1e-9 >= threshold-0.003
+						emitScan(func(ev *SlimScanEvent) {
+							ev.Phase = phase
+							ev.CurrentCRF = crf
+							if si < len(ev.Samples) {
+								ev.Samples[si].SSIM = v.ssim
+								if passedSample {
+									ev.Samples[si].Status = SlimSamplePassed
+								} else {
+									ev.Samples[si].Status = SlimSampleFailed
+								}
+							}
+							ev.LatestSSIM = v.ssim
+						})
+						if !passedSample {
+							reportDone(int64(n))
+							return nil, false, nil
+						}
+						continue
+					}
+				}
+				missing = append(missing, si)
+			}
+			if len(missing) == 0 {
+				reportDone(int64(n))
+				plan, ok := buildPlan(crf, vals)
+				return plan, ok, nil
+			}
+
+			// Stage 1: Evaluate the single hardest uncached sample first at full CPU speed.
+			// If it fails the minimum SSIM floor, reject this CRF immediately without encoding the rest.
+			workDir, mkErr := ensureCandWork()
+			if mkErr != nil {
+				return nil, false, mkErr
+			}
+			anchorIdx := missing[0]
+			anchorSample := sourceSamples[anchorIdx]
+			emitScan(func(ev *SlimScanEvent) {
+				ev.Phase = phase
+				ev.CurrentCRF = crf
+				ev.ActiveSampleIdx = anchorIdx
+				ev.ActiveTimestamp = anchorSample.start
+				if anchorIdx < len(ev.Samples) {
+					ev.Samples[anchorIdx].Status = SlimSampleScanning
+				}
+			})
+
+			anchorCand := filepath.Join(workDir, fmt.Sprintf("cand-%s-%d-%d-%d.mkv", preset, ri, crf, anchorIdx))
+			if err := encodeCand(ctx, anchorSample, crf, preset, anchorCand, 0); err != nil {
+				_ = os.Remove(anchorCand)
+				return nil, false, err
+			}
+			anchorSSIMs, err := computeBatchSSIM(ctx, ffmpeg, []ssimPair{{idx: anchorIdx, refPath: anchorSample.path, candPath: anchorCand}})
+			var anchorSize int64
+			if st, statErr := os.Stat(anchorCand); statErr == nil {
+				anchorSize = st.Size()
+			}
+			_ = os.Remove(anchorCand)
+			if err != nil {
+				return nil, false, err
+			}
+			anchorVal := slimSampleVal{ssim: anchorSSIMs[anchorIdx], bytes: anchorSize, dur: anchorSample.duration}
+			vals[anchorIdx] = anchorVal
+			have[anchorIdx] = true
+			if hasFP {
+				putCachedSlimSample(evalCacheKey, slimSampleKey{resIdx: ri, crf: crf, sample: anchorIdx}, anchorVal)
+			}
+			anchorPass := anchorVal.ssim+1e-9 >= threshold-0.003
+			emitScan(func(ev *SlimScanEvent) {
+				ev.LatestSSIM = anchorVal.ssim
+				if anchorIdx < len(ev.Samples) {
+					ev.Samples[anchorIdx].SSIM = anchorVal.ssim
+					if anchorPass {
+						ev.Samples[anchorIdx].Status = SlimSamplePassed
+					} else {
+						ev.Samples[anchorIdx].Status = SlimSampleFailed
+					}
+				}
+			})
+			if !anchorPass {
+				reportDone(int64(n))
+				return nil, false, nil
+			}
+			reportDone(1)
+
+			// Stage 2: Encode remaining uncached samples in parallel with balanced per-worker threads,
+			// then compute all remaining SSIM values in one batched FFmpeg invocation.
+			remaining := missing[1:]
+			if len(remaining) > 0 {
+				remWorkers := min(len(remaining), workers)
+				if remWorkers < 1 {
+					remWorkers = 1
+				}
+				threadsPerWorker := max(1, cpuCount/remWorkers)
+				candPaths := make([]string, len(remaining))
+				candSizes := make([]int64, len(remaining))
+				encErrs := make([]error, len(remaining))
+
+				encCtx, cancelEnc := context.WithCancel(ctx)
+				defer cancelEnc()
+				sem := make(chan struct{}, remWorkers)
+				var wg sync.WaitGroup
+				for i, si := range remaining {
+					wg.Add(1)
+					go func(i, si int) {
+						defer wg.Done()
+						sem <- struct{}{}
+						defer func() { <-sem }()
+						if encCtx.Err() != nil {
+							encErrs[i] = encCtx.Err()
+							return
+						}
+						emitScan(func(ev *SlimScanEvent) {
+							ev.Phase = phase
+							ev.CurrentCRF = crf
+							ev.ActiveSampleIdx = si
+							ev.ActiveTimestamp = sourceSamples[si].start
+							if si < len(ev.Samples) {
+								ev.Samples[si].Status = SlimSampleScanning
+							}
+						})
+						candPath := filepath.Join(workDir, fmt.Sprintf("cand-%s-%d-%d-%d.mkv", preset, ri, crf, si))
+						if err := encodeCand(encCtx, sourceSamples[si], crf, preset, candPath, threadsPerWorker); err != nil {
+							_ = os.Remove(candPath)
+							encErrs[i] = err
+							cancelEnc()
+							return
+						}
+						candPaths[i] = candPath
+						if st, statErr := os.Stat(candPath); statErr == nil {
+							candSizes[i] = st.Size()
+						}
+					}(i, si)
+				}
+				wg.Wait()
+
+				cleanupCands := func() {
+					for _, p := range candPaths {
+						if p != "" {
+							_ = os.Remove(p)
+						}
+					}
+				}
+				if ctx.Err() != nil {
+					cleanupCands()
+					return nil, false, ctx.Err()
+				}
+				for _, e := range encErrs {
+					if e != nil {
+						cleanupCands()
+						return nil, false, e
+					}
+				}
+
+				pairs := make([]ssimPair, len(remaining))
+				for i, si := range remaining {
+					pairs[i] = ssimPair{idx: si, refPath: sourceSamples[si].path, candPath: candPaths[i]}
+				}
+				ssimMap, err := computeBatchSSIM(ctx, ffmpeg, pairs)
+				cleanupCands()
+				if err != nil {
+					return nil, false, err
+				}
+				for i, si := range remaining {
+					v := slimSampleVal{ssim: ssimMap[si], bytes: candSizes[i], dur: sourceSamples[si].duration}
+					vals[si] = v
+					have[si] = true
+					if hasFP {
+						putCachedSlimSample(evalCacheKey, slimSampleKey{resIdx: ri, crf: crf, sample: si}, v)
+					}
+				}
+				emitScan(func(ev *SlimScanEvent) {
+					var lastS float64
+					for _, si := range remaining {
+						v := vals[si]
+						lastS = v.ssim
+						if si < len(ev.Samples) {
+							ev.Samples[si].SSIM = v.ssim
+							if v.ssim+1e-9 >= threshold-0.003 {
+								ev.Samples[si].Status = SlimSamplePassed
+							} else {
+								ev.Samples[si].Status = SlimSampleFailed
+							}
+						}
+					}
+					if lastS > 0 {
+						ev.LatestSSIM = lastS
+					}
+				})
+				reportDone(int64(len(remaining)))
+			}
+
+			for _, ok := range have {
+				if !ok {
+					return nil, false, errors.New("SSIM 采样分析未完整完成。")
+				}
+			}
+			plan, ok := buildPlan(crf, vals)
+			return plan, ok, nil
+		}
+
+		// Stage A: Fast coarse binary search with veryfast (CPU) / fast (GPU).
+		var resCoarseBest *SlimmingPlan
 		lo, hi := 0, len(crfs)-1
 		for lo <= hi {
 			mid := (lo + hi) / 2
-			plan, ok, err := evalCRF(crfs[mid])
+			cVal := crfs[mid]
+			plan, ok, err := evalCRF(cVal, "veryfast", "evaluating")
 			if err != nil {
 				return SlimmingPlan{}, err
 			}
 			if ok && plan != nil {
+				scanMu.Lock()
+				passedCRFSet[cVal] = true
+				delete(failedCRFSet, cVal)
+				scanMu.Unlock()
+				if resCoarseBest == nil || plan.EstimatedBytes < resCoarseBest.EstimatedBytes {
+					resCoarseBest = plan
+				}
 				if best == nil || plan.EstimatedBytes < best.EstimatedBytes {
 					best = plan
+					updateBestMetrics(best)
+					if onPartial != nil {
+						onPartial(*best)
+					}
 				}
 				lo = mid + 1
 			} else {
+				scanMu.Lock()
+				failedCRFSet[cVal] = true
+				scanMu.Unlock()
+				emitScan(nil)
 				hi = mid - 1
+			}
+		}
+
+		// Stage B: Fine-grained midpoint refinement (+2 CRF) between highest passing coarse CRF
+		// and next failing step.
+		if resCoarseBest != nil && resCoarseBest.CRF+2 <= crfs[len(crfs)-1] {
+			midCRF := resCoarseBest.CRF + 2
+			plan, ok, err := evalCRF(midCRF, "veryfast", "refining")
+			if err != nil {
+				return SlimmingPlan{}, err
+			}
+			if ok && plan != nil {
+				scanMu.Lock()
+				passedCRFSet[midCRF] = true
+				delete(failedCRFSet, midCRF)
+				scanMu.Unlock()
+				if plan.EstimatedBytes < resCoarseBest.EstimatedBytes {
+					resCoarseBest = plan
+				}
+				if best == nil || plan.EstimatedBytes < best.EstimatedBytes {
+					best = plan
+					updateBestMetrics(best)
+					if onPartial != nil {
+						onPartial(*best)
+					}
+				}
+			} else {
+				scanMu.Lock()
+				failedCRFSet[midCRF] = true
+				scanMu.Unlock()
+				emitScan(nil)
+			}
+		}
+
+		// Stage C: Final verification using actual export preset ("medium") so SSIM & estimated
+		// output bytes align with RunSlimExport instead of being skewed by veryfast.
+		if resCoarseBest != nil {
+			var resVerified *SlimmingPlan
+			verified, ok, err := evalCRF(resCoarseBest.CRF, "medium", "verifying")
+			if err != nil {
+				return SlimmingPlan{}, err
+			}
+			if ok && verified != nil {
+				resVerified = verified
+			} else if resCoarseBest.CRF-2 >= crfs[0] {
+				fallbackCRF := resCoarseBest.CRF - 2
+				verified2, ok2, err2 := evalCRF(fallbackCRF, "medium", "verifying")
+				if err2 != nil {
+					return SlimmingPlan{}, err2
+				}
+				if ok2 && verified2 != nil {
+					resVerified = verified2
+				}
+			}
+			if resVerified != nil && (verifiedBest == nil || resVerified.EstimatedBytes < verifiedBest.EstimatedBytes) {
+				verifiedBest = resVerified
+			}
+			if verifiedBest != nil {
+				// Verified plans always win over coarse veryfast estimates, across resolutions.
+				best = verifiedBest
+				updateBestMetrics(best)
+				if onPartial != nil {
+					onPartial(*best)
+				}
 			}
 		}
 	}
 
+	emitScan(func(ev *SlimScanEvent) {
+		ev.Phase = "done"
+		ev.ActiveSampleIdx = -1
+	})
+	if onProgress != nil {
+		onProgress(total, total)
+	}
+	if verifiedBest != nil {
+		return *verifiedBest, nil
+	}
 	if best != nil {
 		return *best, nil
 	}
 	fallbackBytes := info.SourceBytes
 	if info.VideoBitrate != nil {
-		audioBPS := 0.0
-		if info.HasAudio {
-			if info.AudioBitrate != nil {
-				audioBPS = *info.AudioBitrate
-			} else {
-				audioBPS = 160_000
-			}
-		}
+		audioBPS := info.TotalAudioBitrateBps(160)
 		fallbackBytes = int64((*info.VideoBitrate + audioBPS) / 8.0 * info.Duration)
 	}
 	return SlimmingPlan{
@@ -1146,8 +2037,138 @@ func AnalyzeSlimming(ctx context.Context, input string, info VideoInfo, profile 
 	}, nil
 }
 
+type ssimPair struct {
+	idx      int
+	refPath  string
+	candPath string
+}
+
+func computeBatchSSIM(ctx context.Context, ffmpeg string, pairs []ssimPair) (map[int]float64, error) {
+	if len(pairs) == 0 {
+		return nil, nil
+	}
+	if len(pairs) == 1 {
+		p := pairs[0]
+		_, stderrText, err := runCapture(ctx, ffmpeg,
+			"-hide_banner", "-nostdin",
+			"-i", p.refPath, "-i", p.candPath,
+			"-lavfi", "[0:v]settb=AVTB,setpts=N[r];[1:v]settb=AVTB,setpts=N[c];[r][c]ssim",
+			"-f", "null", "-",
+		)
+		if err != nil {
+			return nil, err
+		}
+		m := ssimRe.FindStringSubmatch(stderrText)
+		if len(m) < 2 {
+			return nil, errors.New("FFmpeg 没有返回可用的 SSIM 样本结果。")
+		}
+		v, err := strconv.ParseFloat(m[1], 64)
+		if err != nil {
+			return nil, errors.New("FFmpeg 没有返回可用的 SSIM 样本结果。")
+		}
+		return map[int]float64{p.idx: v}, nil
+	}
+
+	args := []string{"-hide_banner", "-nostdin"}
+	var fc strings.Builder
+	for i, p := range pairs {
+		args = append(args, "-i", p.refPath, "-i", p.candPath)
+		if i > 0 {
+			fc.WriteByte(';')
+		}
+		fmt.Fprintf(&fc, "[%d:v]settb=AVTB,setpts=N[r%d];[%d:v]settb=AVTB,setpts=N[c%d];[r%d][c%d]ssim@s%d",
+			i*2, i, i*2+1, i, i, i, p.idx)
+	}
+	args = append(args, "-filter_complex", fc.String(), "-f", "null", "-")
+	_, stderrText, err := runCapture(ctx, ffmpeg, args...)
+	if err != nil {
+		return nil, err
+	}
+	matches := ssimNamedRe.FindAllStringSubmatch(stderrText, -1)
+	out := make(map[int]float64, len(pairs))
+	for _, m := range matches {
+		if len(m) < 3 {
+			continue
+		}
+		idx, err1 := strconv.Atoi(m[1])
+		val, err2 := strconv.ParseFloat(m[2], 64)
+		if err1 == nil && err2 == nil {
+			out[idx] = val
+		}
+	}
+	if len(out) < len(pairs) {
+		return nil, errors.New("FFmpeg 没有返回完整的 SSIM 样本结果。")
+	}
+	return out, nil
+}
+
+// measureY4MComplexity estimates spatial detail on the first Y plane of a YUV4MPEG2 clip.
+// Higher values indicate higher texture/detail complexity, which typically yields lower SSIM.
+func measureY4MComplexity(path string) float64 {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(f, 64*1024)
+	header, err := r.ReadString('\n')
+	if err != nil || !strings.HasPrefix(header, "YUV4MPEG2") {
+		return 0
+	}
+	var w, h int
+	for _, tok := range strings.Fields(header) {
+		if len(tok) > 1 && tok[0] == 'W' {
+			w, _ = strconv.Atoi(tok[1:])
+		} else if len(tok) > 1 && tok[0] == 'H' {
+			h, _ = strconv.Atoi(tok[1:])
+		}
+	}
+	if w < 16 || h < 16 || int64(w)*int64(h) > 16_000_000 {
+		return 0
+	}
+	frameHdr, err := r.ReadString('\n')
+	if err != nil || !strings.HasPrefix(frameHdr, "FRAME") {
+		return 0
+	}
+	plane := make([]byte, w*h)
+	if _, err := io.ReadFull(r, plane); err != nil {
+		return 0
+	}
+	const stride = 4
+	var sum int64
+	var count int64
+	for y := 0; y+stride < h; y += stride {
+		row := y * w
+		nextRow := (y + stride) * w
+		for x := 0; x+stride < w; x += stride {
+			cur := int(plane[row+x])
+			dx := cur - int(plane[row+x+stride])
+			if dx < 0 {
+				dx = -dx
+			}
+			dy := cur - int(plane[nextRow+x])
+			if dy < 0 {
+				dy = -dy
+			}
+			sum += int64(dx + dy)
+			count++
+		}
+	}
+	if count == 0 {
+		return 0
+	}
+	return float64(sum) / float64(count)
+}
+
 func runProgress(ctx context.Context, exe string, args []string, duration float64, progress func(float64)) error {
+	return runProgressInDir(ctx, exe, "", args, duration, progress)
+}
+
+func runProgressInDir(ctx context.Context, exe, dir string, args []string, duration float64, progress func(float64)) error {
 	cmd := exec.CommandContext(ctx, exe, args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
 	configureCmd(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -1239,6 +2260,213 @@ func runBytes(ctx context.Context, exe string, args ...string) ([]byte, error) {
 		return nil, errors.New(msg)
 	}
 	return outBuf.Bytes(), nil
+}
+
+var cropDetectRe = regexp.MustCompile(`crop=(\d+):(\d+):(\d+):(\d+)`)
+
+// DetectBlackBorders samples multiple timestamps with FFmpeg's cropdetect filter and
+// takes the conservative union bounding box across samples so dark scenes do not
+// over-crop real picture content. Returns (cropRect, detected, err).
+func DetectBlackBorders(ctx context.Context, videoPath string, info VideoInfo) (CropRect, bool, error) {
+	if info.Width < 32 || info.Height < 32 || info.Duration <= 0 {
+		return FullCrop(), false, nil
+	}
+	ffmpeg, err := Resolve("ffmpeg")
+	if err != nil {
+		return FullCrop(), false, err
+	}
+
+	var fractions []float64
+	switch {
+	case info.Duration <= 2:
+		fractions = []float64{0.50}
+	case info.Duration <= 12:
+		fractions = []float64{0.15, 0.50, 0.85}
+	default:
+		fractions = []float64{0.10, 0.26, 0.42, 0.58, 0.74, 0.88}
+	}
+
+	type rectBox struct {
+		x, y, right, bottom int
+		valid               bool
+	}
+	results := make([]rectBox, len(fractions))
+	errs := make([]error, len(fractions))
+	sem := make(chan struct{}, 3)
+	var wg sync.WaitGroup
+	for i, frac := range fractions {
+		wg.Add(1)
+		go func(i int, frac float64) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				errs[i] = ctx.Err()
+				return
+			}
+			ts := math.Max(0, info.Duration*frac)
+			_, stderr, runErr := runCapture(ctx, ffmpeg,
+				"-hide_banner", "-loglevel", "info", "-nostdin",
+				"-ss", numStr(ts),
+				"-i", videoPath,
+				"-map", "0:v:0",
+				"-frames:v", "4",
+				"-vf", "cropdetect=limit=24:round=2:skip=0",
+				"-an", "-sn", "-f", "null", os.DevNull,
+			)
+			if runErr != nil {
+				errs[i] = runErr
+				return
+			}
+			matches := cropDetectRe.FindAllStringSubmatch(stderr, -1)
+			var box rectBox
+			for _, m := range matches {
+				if len(m) < 5 {
+					continue
+				}
+				w, err1 := strconv.Atoi(m[1])
+				h, err2 := strconv.Atoi(m[2])
+				x, err3 := strconv.Atoi(m[3])
+				y, err4 := strconv.Atoi(m[4])
+				if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
+					continue
+				}
+				if w < 16 || h < 16 || x < 0 || y < 0 || x+w > info.Width || y+h > info.Height {
+					continue
+				}
+				if !box.valid {
+					box = rectBox{x: x, y: y, right: x + w, bottom: y + h, valid: true}
+				} else {
+					if x < box.x {
+						box.x = x
+					}
+					if y < box.y {
+						box.y = y
+					}
+					if x+w > box.right {
+						box.right = x + w
+					}
+					if y+h > box.bottom {
+						box.bottom = y + h
+					}
+				}
+			}
+			results[i] = box
+		}(i, frac)
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return FullCrop(), false, ctx.Err()
+	}
+
+	var xs, ys, rights, bottoms []int
+	var firstErr error
+	for i, r := range results {
+		if errs[i] != nil && firstErr == nil {
+			firstErr = errs[i]
+		}
+		if !r.valid {
+			continue
+		}
+		xs = append(xs, r.x)
+		ys = append(ys, r.y)
+		rights = append(rights, r.right)
+		bottoms = append(bottoms, r.bottom)
+	}
+	validCount := len(xs)
+	if validCount == 0 {
+		if firstErr != nil {
+			return FullCrop(), false, firstErr
+		}
+		return FullCrop(), false, nil
+	}
+	if len(fractions) >= 3 && validCount < 2 {
+		if firstErr != nil {
+			return FullCrop(), false, firstErr
+		}
+		return FullCrop(), false, nil
+	}
+
+	// Conservative outlier-resistant aggregation (inspired by HandBrake Conservative mode):
+	// sort each edge from widest (most conservative) to tightest; when >= 4 valid samples
+	// exist, ignore 1 extreme outlier frame (e.g. bright subtitle/logo/flash invading bars)
+	// while still never over-cropping dark scenes or mixed-aspect sequences.
+	sort.Ints(xs)
+	sort.Ints(ys)
+	sort.Slice(rights, func(i, j int) bool { return rights[i] > rights[j] })
+	sort.Slice(bottoms, func(i, j int) bool { return bottoms[i] > bottoms[j] })
+
+	pickIdx := 0
+	if validCount >= 4 {
+		pickIdx = 1
+	}
+
+	minX := (xs[pickIdx] / 2) * 2
+	minY := (ys[pickIdx] / 2) * 2
+	maxR := min(info.Width, ((rights[pickIdx]+1)/2)*2)
+	maxB := min(info.Height, ((bottoms[pickIdx]+1)/2)*2)
+	w := maxR - minX
+	h := maxB - minY
+	if w < 16 || h < 16 {
+		return FullCrop(), false, nil
+	}
+
+	trimLeft := minX
+	trimTop := minY
+	trimRight := info.Width - maxR
+	trimBottom := info.Height - maxB
+	maxTrim := max(max(trimLeft, trimRight), max(trimTop, trimBottom))
+	areaRatio := float64(w*h) / float64(info.Width*info.Height)
+	if maxTrim < 8 || areaRatio > 0.98 {
+		return FullCrop(), false, nil
+	}
+
+	rect := CropRect{
+		X: float64(minX) / float64(info.Width),
+		Y: float64(minY) / float64(info.Height),
+		W: float64(w) / float64(info.Width),
+		H: float64(h) / float64(info.Height),
+	}.Clamp()
+	return rect, !rect.IsFull(), nil
+}
+
+func normalizeTuneForEncoder(encoder, tune string) string {
+	t := strings.ToLower(strings.TrimSpace(tune))
+	switch t {
+	case "film":
+		if encoder == "libx264" {
+			return "film"
+		}
+		return ""
+	case "animation", "grain", "fastdecode":
+		if encoder == "libx264" || encoder == "libx265" {
+			return t
+		}
+		return ""
+	default:
+		return ""
+	}
+}
+
+func sdrColorTagArgs(info VideoInfo) []string {
+	var args []string
+	validTag := func(v string) bool {
+		s := strings.ToLower(strings.TrimSpace(v))
+		return s != "" && s != "unknown" && s != "unspecified" && s != "reserved"
+	}
+	if validTag(info.ColorPrimaries) {
+		args = append(args, "-color_primaries", info.ColorPrimaries)
+	}
+	if validTag(info.ColorTransfer) {
+		args = append(args, "-color_trc", info.ColorTransfer)
+	}
+	if validTag(info.ColorSpace) {
+		args = append(args, "-colorspace", info.ColorSpace)
+	}
+	if validTag(info.ColorRange) {
+		args = append(args, "-color_range", info.ColorRange)
+	}
+	return args
 }
 
 func colorFilters(info VideoInfo) []string {

@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	kline "github.com/mcxen/AcayCut/internal/kubaiicon/line"
 	"github.com/mcxen/AcayCut/internal/media"
 )
 
@@ -83,61 +84,108 @@ func (a *AppState) renderTimelineCard() {
 	ui.Column().Style(styleCard, s.Gap(8)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8)).Children(func() {
 			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				addSegHovered := ui.NewSignal(false)
 				ui.Button("").Label("新增片段").Tooltip("新增片段").
 					Disabled(func() bool { return !hasVideo() || len(a.Segments.Get()) >= 100 }).
 					Style(stylePillButton).
+					OnHover(addSegHovered.Set).
 					OnClick(a.AddSegment).
 					Children(func() {
-						ui.Icon(iconPlus).Style(s.Width(13), s.Height(13))
+						kubaiLine(kline.Plus(), 13, withLineHovered(addSegHovered))
 						ui.Text("新增片段").Style(s.NoWrap(true))
 					})
 
-				ui.Button("").Label("在此分割").Tooltip("在此分割 (S / B)").
-					Disabled(func() bool { return !hasVideo() }).
+				splitHovered := ui.NewSignal(false)
+				canSplit := func() bool {
+					if !hasVideo() || len(a.Segments.Get()) >= 100 {
+						return false
+					}
+					seg, _, ok := a.SelectedSegmentTracked()
+					if !ok {
+						return false
+					}
+					ph := a.Playhead.Get()
+					return ph > seg.Start+0.04 && ph < seg.End-0.04
+				}
+				ui.Button("").Label("在此分割").
+					Tooltip(func() string {
+						if !canSplit() && hasVideo() {
+							return "请将播放头移动到当前片段的起点与终点之间再分割 (S / B)"
+						}
+						return "在此分割 (S / B)"
+					}).
+					Disabled(func() bool { return !canSplit() }).
 					Style(stylePillButton).
+					OnHover(splitHovered.Set).
 					OnClick(a.SplitAtPlayhead).
 					Children(func() {
-						ui.Icon(iconScissors).Style(s.Width(13), s.Height(13))
+						kubaiLine(kline.Scissors(), 13, withLineHovered(splitHovered))
 						ui.Text("在此分割").Style(s.NoWrap(true))
 					})
 
-				ui.Button("设为起点").Tooltip("设为起点 (I)").
-					Disabled(func() bool { return !hasVideo() }).
+				canSetStart := func() bool {
+					if !hasVideo() {
+						return false
+					}
+					seg, _, ok := a.SelectedSegmentTracked()
+					if !ok {
+						return false
+					}
+					ph := a.Playhead.Get()
+					return ph < seg.End-0.04 && math.Abs(ph-seg.Start) >= 1e-4
+				}
+				ui.Button("设为起点").Tooltip("将播放头位置设为当前片段起点 (I)").
+					Disabled(func() bool { return !canSetStart() }).
 					Style(stylePillButton).
 					OnClick(a.SetSegmentStartAtPlayhead)
 
-				ui.Button("设为终点").Tooltip("设为终点 (O)").
-					Disabled(func() bool { return !hasVideo() }).
+				canSetEnd := func() bool {
+					if !hasVideo() {
+						return false
+					}
+					seg, _, ok := a.SelectedSegmentTracked()
+					if !ok {
+						return false
+					}
+					ph := a.Playhead.Get()
+					return ph > seg.Start+0.04 && math.Abs(ph-seg.End) >= 1e-4
+				}
+				ui.Button("设为终点").Tooltip("将播放头位置设为当前片段终点 (O)").
+					Disabled(func() bool { return !canSetEnd() }).
 					Style(stylePillButton).
 					OnClick(a.SetSegmentEndAtPlayhead)
 			})
 
 			ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+				zoomOutHovered := ui.NewSignal(false)
 				ui.Button("").Label("缩小时间轴").Tooltip("缩小时间轴").
-					Disabled(func() bool { return !hasVideo() }).
+					Disabled(func() bool { return !hasVideo() || a.TimelineZoom.Get() <= 1.001 }).
 					Style(styleIconBtn, s.Width(26), s.Height(26)).
+					OnHover(zoomOutHovered.Set).
 					OnClick(func() {
 						a.TimelineZoom.Set(clampF(a.TimelineZoom.Peek()/1.5, 1, 10))
 					}).Children(func() {
-					ui.Icon(iconZoomOut).Style(s.Width(14), s.Height(14))
+					kubaiLine(kline.ZoomOut(), 14, withLineHovered(zoomOutHovered))
 				})
 
 				ui.Slider(a.TimelineZoom, 1, 10).Label("时间轴缩放").
 					Disabled(func() bool { return !hasVideo() }).
 					Style(s.Width(96))
 
+				zoomInHovered := ui.NewSignal(false)
 				ui.Button("").Label("放大时间轴").Tooltip("放大时间轴").
-					Disabled(func() bool { return !hasVideo() }).
+					Disabled(func() bool { return !hasVideo() || a.TimelineZoom.Get() >= 9.999 }).
 					Style(styleIconBtn, s.Width(26), s.Height(26)).
+					OnHover(zoomInHovered.Set).
 					OnClick(func() {
 						a.TimelineZoom.Set(clampF(a.TimelineZoom.Peek()*1.5, 1, 10))
 					}).Children(func() {
-					ui.Icon(iconZoomIn).Style(s.Width(14), s.Height(14))
+					kubaiLine(kline.ZoomIn(), 14, withLineHovered(zoomInHovered))
 				})
 
 				ui.Text(func() string {
 					return fmt.Sprintf("%.1f×", a.TimelineZoom.Get())
-				}).Style(styleMutedSmall, s.Width(32), s.TextAlign(s.End))
+				}).Style(styleMutedSmall, s.Width(32), s.TextAlign(s.End), styleTabular)
 			})
 		})
 
@@ -229,11 +277,15 @@ func (a *AppState) renderTimelineCard() {
 					return bestT, found
 				}
 
-				applyDrag := func(px float32, mods ui.Modifiers) {
+				applyDrag := func(px float32, mods ui.Modifiers, final bool) {
 					t := xToTime(px, track, info.Duration, winStart, winDur)
 					dragX = px
 					dragTime = t
 					hasSnapKF = false
+					seekFn := a.ScrubSeek
+					if final {
+						seekFn = a.Seek
+					}
 					switch dragKind {
 					case tlDragStart:
 						for _, seg := range a.Segments.Peek() {
@@ -250,7 +302,7 @@ func (a *AppState) renderTimelineCard() {
 									dragLabel += " · KF"
 								}
 								a.SetSegmentRange(seg.ID, clamped, seg.End)
-								a.Seek(clamped)
+								seekFn(clamped)
 								break
 							}
 						}
@@ -269,13 +321,13 @@ func (a *AppState) renderTimelineCard() {
 									dragLabel += " · KF"
 								}
 								a.SetSegmentRange(seg.ID, seg.Start, clamped)
-								a.Seek(clamped)
+								seekFn(clamped)
 								break
 							}
 						}
 					default:
 						dragLabel = media.FormatShortTime(t)
-						a.Seek(t)
+						seekFn(t)
 					}
 					canvasEl.Repaint()
 				}
@@ -329,13 +381,15 @@ func (a *AppState) renderTimelineCard() {
 					if dragKind == tlDragStart || dragKind == tlDragEnd {
 						a.BeginEditTransaction()
 					}
-					applyDrag(ev.X, ev.Mods)
+					applyDrag(ev.X, ev.Mods, false)
 				case ui.PointerMove:
 					if !dragActive {
 						return
 					}
-					applyDrag(ev.X, ev.Mods)
+					applyDrag(ev.X, ev.Mods, false)
 				case ui.PointerRelease, ui.PointerCancel:
+					finalTime := dragTime
+					wasDrag := dragActive
 					if dragKind == tlDragStart || dragKind == tlDragEnd {
 						a.EndEditTransaction(ev.Kind == ui.PointerCancel)
 					}
@@ -343,6 +397,9 @@ func (a *AppState) renderTimelineCard() {
 					dragKind = tlDragNone
 					dragSegID = 0
 					hasSnapKF = false
+					if wasDrag && ev.Kind == ui.PointerRelease {
+						a.Seek(finalTime)
+					}
 					canvasEl.Repaint()
 				}
 			}).
@@ -353,6 +410,12 @@ func (a *AppState) renderTimelineCard() {
 				if info == nil || info.Duration <= 0 {
 					p.Fill(track, colorCardSubBg, 8)
 					p.Border(track, s.Palette.Border, 1, 8)
+					hint := "打开视频后可在此拖动裁切与分段"
+					if a.InputPath.Peek() != "" {
+						hint = "正在读取视频信息…"
+					}
+					hl := p.ShapeText(hint, s.FontSize(11), 0)
+					p.Text(hl, track.X+(track.W-hl.Width)/2, track.Y+(track.H-hl.Height)/2, s.Palette.TextMuted)
 					return
 				}
 
@@ -599,7 +662,7 @@ func (a *AppState) renderTimelineCard() {
 						return fmt.Sprintf("已去除 %d 段 · 保留 %d 段 · 总时长 %s", len(a.Segments.Get()), len(eff), media.FormatShortTime(totalOut))
 					}
 					return fmt.Sprintf("%d 个片段 · 总时长 %s", len(eff), media.FormatShortTime(totalOut))
-				}).Style(styleMutedSmall)
+				}).Style(styleMutedSmall, s.SingleLine(true), styleTabular)
 			})
 		})
 	})

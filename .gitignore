@@ -3,6 +3,7 @@
 artifacts/
 build/
 resources/darwin-arm64/
+resources/linux-amd64/
 resources/windows-amd64/
 resources/THIRD-PARTY-NOTICES.md
 mygo-update*.key

@@ -10,6 +10,12 @@
   "macos": {
     "minimumSystemVersion": "15.0"
   },
+  "linux": {
+    "comment": "Video editor, cropper, compressor, and smart slimmer",
+    "categories": ["AudioVideo", "Video", "AudioVideoEditing"],
+    "webview": false,
+    "command": "acaycut"
+  },
   "updates": {
     "publicKey": "TT8yIyb6n12RWejzGkhtMJ5Baea78TIN53vE2eaVwdg=",
     "github": "mcxen/AcayCut"

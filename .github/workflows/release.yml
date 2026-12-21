@@ -1,11 +1,11 @@
 name: Desktop Release
 
-# Pushing a v<version> tag builds signed Windows x64 and macOS Apple Silicon
-# packages with Go + MyGo (including bundled FFmpeg/FFprobe), generates signed
-# update archives, deltas, and update-<target>.json manifests, and publishes them
-# to GitHub Releases. Installed apps read those manifests via internal/updater
-# (tvv.tw mirror first for Chinese locales with Ed25519 verification, falling
-# back to GitHub).
+# Pushing a v<version> tag builds signed Windows x64, macOS Apple Silicon, and
+# Linux x64 packages with Go + MyGo (including bundled FFmpeg/FFprobe),
+# generates signed update archives, deltas, and update-<target>.json manifests,
+# and publishes them to GitHub Releases. Installed apps read those manifests
+# via internal/updater (tvv.tw mirror first for Chinese locales with Ed25519
+# verification, falling back to GitHub).
 
 on:
   push:
@@ -56,8 +56,9 @@ jobs:
 
           - The macOS Apple Silicon app requires macOS 15 or later, is signed ad hoc, and is not notarized. After dragging it to Applications, open it with right-click › Open the first time, or run `xattr -dr com.apple.quarantine /Applications/AcayCut.app`.
           - The Windows x64 installer is not code-signed: SmartScreen may ask you to confirm (More info › Run anyway).
+          - The Linux x64 packages (`.deb`, `.rpm`, `.tar.gz` + `install.sh`, and `PKGBUILD`) require GTK 4.14 or later (`libgtk-4-1` on Debian/Ubuntu 24.04+, `gtk4` on Fedora/Arch; no WebKitGTK required). User-local installs via `install.sh` or `.tar.gz` in `~/.local` support signed in-app auto-updates (`update-linux-amd64.json`); system package installs (`.deb`/`.rpm`) are updated through your package manager.
           - AcayCut checks for signed updates itself (menu or the header update button), using the `tvv.tw` mirror first on Chinese locales with Ed25519 verification and automatic GitHub fallback.
-          - The bundled FFmpeg 9.0.2 binaries and checksums are in the `media-v9.0.2` release; corresponding source archives and dependency notices are linked there. AcayCut is licensed under AGPL-3.0-or-later.
+          - Windows and macOS packages bundle FFmpeg/FFprobe 9.0.2 from AcayCut's `media-v9.0.2` release; Linux x64 packages bundle pinned static FFmpeg/FFprobe 9.1 (GPL-3.0-or-later, SHA-256 verified) from `BtbN/FFmpeg-Builds` (`autobuild-2026-11-30-12-45`). Corresponding source archives, build recipes, and dependency notices are linked in `THIRD-PARTY-NOTICES.md`. AcayCut is licensed under AGPL-3.0-or-later.
           EOF2
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
               --draft --verify-tag --title "AcayCut $GITHUB_REF_NAME" --notes-file "$notes"
@@ -76,6 +77,9 @@ jobs:
           - runner: macos-15
             platform: darwin/arm64
             target: darwin-arm64
+          - runner: ubuntu-24.04
+            platform: linux/amd64
+            target: linux-amd64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -96,6 +100,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ./scripts/bundle-ffmpeg-macos.sh resources/darwin-arm64/tools
+          cp THIRD-PARTY-NOTICES.md resources/THIRD-PARTY-NOTICES.md
+      - name: Bundle FFmpeg on Linux
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ./scripts/bundle-ffmpeg-linux.sh resources/linux-amd64/tools
           cp THIRD-PARTY-NOTICES.md resources/THIRD-PARTY-NOTICES.md
       - name: Build, sign update, and upload
         env:
@@ -128,8 +139,12 @@ jobs:
           cat assets.txt
           for want in "acaycut-setup-${version}-amd64.exe" \
                       "acaycut-${version}-arm64.dmg" \
+                      "acaycut_${version}_amd64.deb" \
+                      "acaycut-${version}-1.x86_64.rpm" \
+                      "acaycut-${version}-linux-amd64.tar.gz" \
                       update-windows-amd64.json \
-                      update-darwin-arm64.json; do
+                      update-darwin-arm64.json \
+                      update-linux-amd64.json; do
             grep -qxF "$want" assets.txt || { echo "::error::the release lacks $want" >&2; exit 1; }
           done
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
@@ -150,7 +165,7 @@ jobs:
             gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].url' | while IFS= read -r url; do
               name="${url##*/}"
               case "$name" in
-                update-*|*.json|*.delta|install.sh|install.ps1|SHA256SUMS) continue ;;
+                update-*|*.json|*.delta|install.sh|install.ps1|PKGBUILD|*.png|SHA256SUMS) continue ;;
               esac
               echo "- [$name](https://tvv.tw/$url)"
             done
