@@ -20,11 +20,22 @@ func main() {
 
 	mygo.App.WhenReady(func() {
 		appupdater.ApplySource(appupdater.LoadSource())
+		editor.ApplyThemeSetting(editor.LoadAppSettings().Theme)
 		if runtime.GOOS == "darwin" {
 			mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 				{Label: "AcayCut", Submenu: []*mygo.MenuItem{
 					{Role: mygo.RoleAbout},
 					updater.MenuItem(),
+					mygo.Separator(),
+					{
+						Label:       "设置…",
+						Accelerator: "Cmd+,",
+						Click: func(*mygo.MenuItem, *mygo.Window) {
+							if state != nil {
+								state.OpenSettingsWindow()
+							}
+						},
+					},
 					mygo.Separator(),
 					{Role: mygo.RoleHide},
 					{Role: mygo.RoleHideOthers},

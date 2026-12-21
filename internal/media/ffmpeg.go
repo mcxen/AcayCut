@@ -30,6 +30,7 @@ type ExportOptions struct {
 	Quality               int
 	Format                string
 	VideoBitrateKbps      *float64
+	MaxVideoBitrateKbps   *float64
 	MaxEdge               int
 	MaxFPS                float64
 	AudioBitrateKbps      int
@@ -706,15 +707,20 @@ func Export(ctx context.Context, opts ExportOptions) error {
 		activeEncoder := encoder
 		if useHW && hwEncoder != "" {
 			activeEncoder = hwEncoder
-			args = append(args, gpuEncodeArgs(opts.GPU.Backend, hwEncoder, preset, opts.Quality, opts.VideoBitrateKbps)...)
+			gpuBitrate := opts.VideoBitrateKbps
+			gpuMaxBitrate := opts.MaxVideoBitrateKbps
+			if gpuBitrate == nil && gpuMaxBitrate != nil && GPUPrefersBitrateCap(info, opts, opts.GPU) {
+				gpuBitrate = gpuMaxBitrate
+			}
+			args = append(args, gpuEncodeArgs(opts.GPU.Backend, hwEncoder, preset, opts.Quality, gpuBitrate, gpuMaxBitrate)...)
 		} else {
 			args = append(args, "-c:v", encoder, "-preset", preset, "-pix_fmt", "yuv420p")
 			if opts.VideoBitrateKbps != nil {
-				br := math.Max(64, *opts.VideoBitrateKbps)
+				br, maxRate := cappedBitrate(*opts.VideoBitrateKbps, opts.MaxVideoBitrateKbps)
 				args = append(args,
 					"-b:v", fmt.Sprintf("%.0fk", br),
-					"-maxrate", fmt.Sprintf("%.0fk", math.Max(64, br*1.5)),
-					"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, br*2)),
+					"-maxrate", fmt.Sprintf("%.0fk", maxRate),
+					"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, maxRate*2)),
 				)
 			} else {
 				q := opts.Quality
@@ -725,6 +731,13 @@ func Export(ctx context.Context, opts ExportOptions) error {
 					q = 51
 				}
 				args = append(args, "-crf", strconv.Itoa(q))
+				if opts.MaxVideoBitrateKbps != nil {
+					capRate := math.Max(64, math.Floor(*opts.MaxVideoBitrateKbps))
+					args = append(args,
+						"-maxrate", fmt.Sprintf("%.0fk", capRate),
+						"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, capRate*2)),
+					)
+				}
 			}
 		}
 		if info.IsHDR() {
@@ -794,7 +807,7 @@ func Export(ctx context.Context, opts ExportOptions) error {
 
 var ssimRe = regexp.MustCompile(`All:([0-9]+(?:\.[0-9]+)?)`)
 
-func AnalyzeSlimming(ctx context.Context, input string, info VideoInfo, profile int, encoder string, copyAudio bool, useGPU bool, gpu GPUInfo, onProgress func(completed, total int)) (SlimmingPlan, error) {
+func AnalyzeSlimming(ctx context.Context, input string, info VideoInfo, profile int, encoder string, copyAudio bool, useGPU bool, gpu GPUInfo, maxWorkers int, onProgress func(completed, total int)) (SlimmingPlan, error) {
 	if info.IsHDR() || info.DolbyVisionProfile > 0 {
 		return SlimmingPlan{}, errors.New("智能瘦身当前只分析 SDR 视频；HDR / Dolby Vision 请使用压缩工具转换为 SDR。")
 	}
@@ -859,6 +872,9 @@ func AnalyzeSlimming(ctx context.Context, input string, info VideoInfo, profile 
 	workers := runtime.NumCPU()
 	if workers < 4 {
 		workers = 4
+	}
+	if maxWorkers > 0 {
+		workers = maxWorkers
 	}
 	if workers > len(sampleStarts) {
 		workers = len(sampleStarts)
@@ -973,7 +989,7 @@ func AnalyzeSlimming(ctx context.Context, input string, info VideoInfo, profile 
 							"-map", "0:v:0", "-an", "-vf", sampleFilters,
 						)
 						if tryHW && hwEncoder != "" {
-							args = append(args, gpuEncodeArgs(gpu.Backend, hwEncoder, "fast", crf, nil)...)
+							args = append(args, gpuEncodeArgs(gpu.Backend, hwEncoder, "fast", crf, nil, nil)...)
 						} else {
 							args = append(args, "-c:v", encoder, "-preset", "medium", "-crf", strconv.Itoa(crf))
 						}

@@ -218,7 +218,83 @@ func testEncoderWorks(parent context.Context, ffmpeg, encoder string) bool {
 	return cmd.Run() == nil
 }
 
-func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, videoBitrateKbps *float64) []string {
+func gpuSupportsCappedQuality(backend GPUBackend) bool {
+	return backend == GPUNVENC
+}
+
+func GPUPrefersBitrateCap(info VideoInfo, opts ExportOptions, gpu GPUInfo) bool {
+	if opts.VideoBitrateKbps != nil || opts.MaxVideoBitrateKbps == nil || !gpu.Available() {
+		return false
+	}
+	if gpuSupportsCappedQuality(gpu.Backend) {
+		return false
+	}
+	enc := opts.Encoder
+	if enc == "" {
+		enc = "libx264"
+	}
+	hwEncoder := gpu.EncoderFor(enc)
+	if hwEncoder == "" {
+		return false
+	}
+	estKbps := estimatedQualityBitrateKbps(info, opts, isHEVCEncoder(hwEncoder))
+	return estKbps > 0 && *opts.MaxVideoBitrateKbps <= estKbps
+}
+
+func estimatedQualityBitrateKbps(info VideoInfo, opts ExportOptions, hevc bool) float64 {
+	w := float64(info.Width)
+	h := float64(info.Height)
+	if w <= 0 || h <= 0 {
+		return 0
+	}
+	if info.SampleAspectRatio > 0 && math.Abs(info.SampleAspectRatio-1) > 0.01 {
+		w *= info.SampleAspectRatio
+	}
+	if opts.OutputWidth > 0 && opts.OutputHeight > 0 {
+		w = float64(opts.OutputWidth)
+		h = float64(opts.OutputHeight)
+	} else if opts.MaxEdge > 0 && math.Max(w, h) > float64(opts.MaxEdge) {
+		scale := float64(opts.MaxEdge) / math.Max(w, h)
+		w *= scale
+		h *= scale
+	}
+	fps := info.FrameRate
+	if fps <= 0 {
+		fps = 30
+	}
+	if opts.MaxFPS > 0 && fps > opts.MaxFPS {
+		fps = opts.MaxFPS
+	}
+	crf := opts.Quality
+	if crf < 1 {
+		crf = 1
+	}
+	if crf > 51 {
+		crf = 51
+	}
+	bpp := 0.12 * math.Pow(2, float64(20-crf)/6.0)
+	if hevc {
+		bpp *= 0.70
+	}
+	return w * h * fps * bpp / 1000.0
+}
+
+func cappedBitrate(targetKbps float64, maxVideoBitrateKbps *float64) (brKbps, maxRateKbps float64) {
+	br := math.Max(64, math.Floor(targetKbps))
+	maxRate := math.Max(br, math.Floor(br*1.5))
+	if maxVideoBitrateKbps != nil {
+		capRate := math.Max(64, math.Floor(*maxVideoBitrateKbps))
+		if br > capRate {
+			br = capRate
+		}
+		if maxRate > capRate {
+			maxRate = math.Max(br, capRate)
+		}
+	}
+	return br, maxRate
+}
+
+func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, videoBitrateKbps *float64, maxVideoBitrateKbps *float64) []string {
 	crf := quality
 	if crf < 1 {
 		crf = 1
@@ -236,11 +312,11 @@ func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, vi
 			args = append(args, "-prio_speed", "1")
 		}
 		if videoBitrateKbps != nil {
-			br := math.Max(64, *videoBitrateKbps)
+			br, maxRate := cappedBitrate(*videoBitrateKbps, maxVideoBitrateKbps)
 			args = append(args,
 				"-b:v", fmt.Sprintf("%.0fk", br),
-				"-maxrate", fmt.Sprintf("%.0fk", math.Max(64, br*1.5)),
-				"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, br*2)),
+				"-maxrate", fmt.Sprintf("%.0fk", maxRate),
+				"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, maxRate*2)),
 			)
 		} else {
 			qv := int(math.Round(100.0 - float64(crf)*1.45))
@@ -263,14 +339,21 @@ func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, vi
 		}
 		args = append(args, "-preset", nvPreset, "-multipass", "disabled", "-pix_fmt", "yuv420p", "-rc", "vbr")
 		if videoBitrateKbps != nil {
-			br := math.Max(64, *videoBitrateKbps)
+			br, maxRate := cappedBitrate(*videoBitrateKbps, maxVideoBitrateKbps)
 			args = append(args,
 				"-b:v", fmt.Sprintf("%.0fk", br),
-				"-maxrate", fmt.Sprintf("%.0fk", math.Max(64, br*1.5)),
-				"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, br*2)),
+				"-maxrate", fmt.Sprintf("%.0fk", maxRate),
+				"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, maxRate*2)),
 			)
 		} else {
 			args = append(args, "-cq", strconv.Itoa(crf), "-b:v", "0")
+			if maxVideoBitrateKbps != nil {
+				capRate := math.Max(64, math.Floor(*maxVideoBitrateKbps))
+				args = append(args,
+					"-maxrate", fmt.Sprintf("%.0fk", capRate),
+					"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, capRate*2)),
+				)
+			}
 		}
 
 	case GPUQSV:
@@ -280,11 +363,11 @@ func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, vi
 		}
 		args = append(args, "-preset", qsvPreset, "-pix_fmt", "nv12")
 		if videoBitrateKbps != nil {
-			br := math.Max(64, *videoBitrateKbps)
+			br, maxRate := cappedBitrate(*videoBitrateKbps, maxVideoBitrateKbps)
 			args = append(args,
 				"-b:v", fmt.Sprintf("%.0fk", br),
-				"-maxrate", fmt.Sprintf("%.0fk", math.Max(64, br*1.5)),
-				"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, br*2)),
+				"-maxrate", fmt.Sprintf("%.0fk", maxRate),
+				"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, maxRate*2)),
 			)
 		} else {
 			args = append(args, "-global_quality", strconv.Itoa(crf))
@@ -297,12 +380,12 @@ func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, vi
 		}
 		args = append(args, "-quality", amfQual, "-pix_fmt", "yuv420p")
 		if videoBitrateKbps != nil {
-			br := math.Max(64, *videoBitrateKbps)
+			br, maxRate := cappedBitrate(*videoBitrateKbps, maxVideoBitrateKbps)
 			args = append(args,
 				"-rc", "vbr_latency",
 				"-b:v", fmt.Sprintf("%.0fk", br),
-				"-maxrate", fmt.Sprintf("%.0fk", math.Max(64, br*1.5)),
-				"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, br*2)),
+				"-maxrate", fmt.Sprintf("%.0fk", maxRate),
+				"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, maxRate*2)),
 			)
 		} else {
 			args = append(args, "-rc", "cqp", "-qp_i", strconv.Itoa(crf), "-qp_p", strconv.Itoa(crf))
@@ -311,7 +394,7 @@ func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, vi
 	case GPUMF:
 		args = append(args, "-pix_fmt", "nv12")
 		if videoBitrateKbps != nil {
-			br := math.Max(64, *videoBitrateKbps)
+			br, _ := cappedBitrate(*videoBitrateKbps, maxVideoBitrateKbps)
 			args = append(args, "-b:v", fmt.Sprintf("%.0fk", br))
 		} else {
 			q := 100 - crf*2

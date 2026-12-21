@@ -36,6 +36,7 @@ func (a *AppState) View() {
 	notTyping := func() bool { return !c.FocusTakesText() }
 
 	ui.Shortcut(ui.Cmd, ui.KeyO, a.OpenVideoDialog)
+	ui.Shortcut(ui.Cmd, ui.KeyComma, a.OpenSettingsWindow)
 	ui.Shortcut(ui.Cmd, ui.KeyZ, func() {
 		if notTyping() && (a.Mode.Peek() == ModeEdit || a.Mode.Peek() == ModeCrop) {
 			a.Undo()
@@ -260,6 +261,13 @@ func (a *AppState) renderHeader() {
 								Style(s.FontSize(11), s.FontWeight(s.Semibold), s.NoWrap(true))
 						})
 					})
+
+				ui.Button("").
+					Label("设置").
+					Tooltip("设置 (Cmd/Ctrl+,)").
+					Style(styleIconBtn, s.Width(28), s.Height(28)).
+					OnClick(a.OpenSettingsWindow).
+					Children(func() { ui.Icon(iconSettings).Style(s.Width(15), s.Height(15)) })
 			})
 
 			ui.Button("").

@@ -172,7 +172,7 @@ func CanLosslessRotate(info VideoInfo, seg ClipSegment, format string, opts Expo
 		return false
 	}
 	if opts.MaxEdge > 0 || opts.MaxFPS > 0 || opts.OutputWidth > 0 || opts.OutputHeight > 0 ||
-		opts.SquarePixels || opts.PreserveDisplayAspect || opts.VideoBitrateKbps != nil {
+		opts.SquarePixels || opts.PreserveDisplayAspect || opts.VideoBitrateKbps != nil || opts.MaxVideoBitrateKbps != nil {
 		return false
 	}
 	return true
@@ -187,7 +187,7 @@ func CanSmartCut(info VideoInfo, seg ClipSegment, opts ExportOptions) bool {
 		return false
 	}
 	if opts.MaxEdge > 0 || opts.MaxFPS > 0 || opts.OutputWidth > 0 || opts.OutputHeight > 0 ||
-		opts.SquarePixels || opts.PreserveDisplayAspect || opts.VideoBitrateKbps != nil {
+		opts.SquarePixels || opts.PreserveDisplayAspect || opts.VideoBitrateKbps != nil || opts.MaxVideoBitrateKbps != nil {
 		return false
 	}
 	if seg.End-seg.Start < 2.0 {
@@ -307,7 +307,7 @@ func exportSmartCut(ctx context.Context, ffmpeg, format string, opts ExportOptio
 		activeEnc := logicalCodec
 		if useHW && hwEnc != "" {
 			activeEnc = hwEnc
-			args = append(args, gpuEncodeArgs(opts.GPU.Backend, hwEnc, "fast", opts.Quality, srcBitrate)...)
+			args = append(args, gpuEncodeArgs(opts.GPU.Backend, hwEnc, "fast", opts.Quality, srcBitrate, nil)...)
 		} else {
 			args = append(args, "-c:v", logicalCodec, "-preset", "fast", "-pix_fmt", "yuv420p")
 			if srcBitrate != nil {
