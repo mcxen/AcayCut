@@ -165,6 +165,13 @@ func (a *AppState) View() {
 			a.renderHeader()
 			a.renderWorkspace()
 			a.renderFooter()
+			ui.AlertDialog(
+				a.SlimConfirmOpen,
+				a.SlimConfirmTitle,
+				a.SlimConfirmBody,
+				ui.AlertButton{Label: "取消"},
+				ui.AlertButton{Label: "仍要导出", OnClick: a.ConfirmSlimExport},
+			)
 		})
 }
 

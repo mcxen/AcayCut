@@ -780,7 +780,20 @@ func (a *AppState) renderSlimInspector() {
 				})
 
 				ui.Show(func() bool { return a.SlimAnalysis.Get() != "" }, func() {
-					ui.Box().Style(styleInfoBox).Children(func() {
+					ui.Box().Style(
+						styleInfoBox,
+						s.When(func() bool {
+							if a.SlimRunning.Get() {
+								return false
+							}
+							assessment, ok := a.slimAssessmentTracked()
+							return ok && assessment.NeedsConfirm
+						}, s.Of(
+							s.Background(s.Palette.Warning.Alpha(0.10)),
+							s.BorderWidth(1),
+							s.BorderColor(s.Palette.Warning.Alpha(0.45)),
+						)),
+					).Children(func() {
 						ui.Text(a.SlimAnalysis).Style(s.FontSize(12), styleTabular)
 					})
 				}, func() {
@@ -788,6 +801,33 @@ func (a *AppState) renderSlimInspector() {
 				})
 				ui.Show(func() bool { return a.SlimStatus.Get() != "" }, func() {
 					ui.Text(a.SlimStatus).Style(styleMutedSmall)
+				})
+
+				ui.Show(func() bool {
+					if !hasVideo() || a.SlimRunning.Get() || a.ExportRunning.Get() {
+						return false
+					}
+					if a.SlimPlan.Get() == nil {
+						return true
+					}
+					assessment, ok := a.slimAssessmentTracked()
+					return ok && assessment.NeedsConfirm
+				}, func() {
+					ui.Text(func() string {
+						if a.SlimPlan.Get() == nil {
+							return "需先点击上方“分析画面与体积”完成分析，才能启用瘦身导出。"
+						}
+						if assessment, ok := a.slimAssessmentTracked(); ok && assessment.NeedsConfirm {
+							return assessment.InlineHint
+						}
+						return ""
+					}).Style(
+						styleMutedSmall,
+						s.When(func() bool {
+							assessment, ok := a.slimAssessmentTracked()
+							return ok && assessment.NeedsConfirm
+						}, s.TextColor(s.Palette.Warning)),
+					)
 				})
 
 				ui.PrimaryButton("按建议瘦身并另存").
@@ -798,12 +838,14 @@ func (a *AppState) renderSlimInspector() {
 						if a.SlimRunning.Get() {
 							return "正在分析样本，请等待完成"
 						}
-						plan := a.SlimPlan.Get()
-						if plan == nil {
+						if a.ExportRunning.Get() {
+							return "正在导出中，请等待完成"
+						}
+						if a.SlimPlan.Get() == nil {
 							return "请先点击“分析画面与体积”"
 						}
-						if !a.CanExportSlim() {
-							return "预计节省不足 5% 或未达到保真标准，暂不建议瘦身"
+						if assessment, ok := a.slimAssessmentTracked(); ok && assessment.NeedsConfirm {
+							return "当前方案暂不建议瘦身，点击查看预计结果并确认是否继续导出 (Cmd/Ctrl+E)"
 						}
 						return "按当前建议 CRF 瘦身并另存 (Cmd/Ctrl+E)"
 					}).

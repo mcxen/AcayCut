@@ -221,16 +221,19 @@ type AppState struct {
 	CompEstimate      *ui.Signal[string]
 	CompStatus        *ui.Signal[string]
 
-	SlimProfile   *ui.Signal[string]
-	SlimCodec     *ui.Signal[string]
-	SlimFormat    *ui.Signal[string]
-	SlimAnalysis  *ui.Signal[string]
-	SlimStatus    *ui.Signal[string]
-	SlimPlan      *ui.Signal[*media.SlimmingPlan]
-	SlimRunning   *ui.Signal[bool]
-	SlimProgress  *ui.Signal[float64]
-	SlimScan      *ui.Signal[*media.SlimScanEvent]
-	SlimScanFrame *ui.Signal[*ui.Bitmap]
+	SlimProfile      *ui.Signal[string]
+	SlimCodec        *ui.Signal[string]
+	SlimFormat       *ui.Signal[string]
+	SlimAnalysis     *ui.Signal[string]
+	SlimStatus       *ui.Signal[string]
+	SlimPlan         *ui.Signal[*media.SlimmingPlan]
+	SlimRunning      *ui.Signal[bool]
+	SlimProgress     *ui.Signal[float64]
+	SlimScan         *ui.Signal[*media.SlimScanEvent]
+	SlimScanFrame    *ui.Signal[*ui.Bitmap]
+	SlimConfirmOpen  *ui.Signal[bool]
+	SlimConfirmTitle *ui.Signal[string]
+	SlimConfirmBody  *ui.Signal[string]
 
 	ExportRunning    *ui.Signal[bool]
 	ExportProgress   *ui.Signal[float64]
@@ -373,16 +376,19 @@ func NewAppState(win *mygo.Window) *AppState {
 		CompEstimate:      ui.NewSignal(""),
 		CompStatus:        ui.NewSignal(""),
 
-		SlimProfile:   ui.NewSignal("均衡"),
-		SlimCodec:     ui.NewSignal("HEVC / H.265"),
-		SlimFormat:    ui.NewSignal(initSlimFormat),
-		SlimAnalysis:  ui.NewSignal(""),
-		SlimStatus:    ui.NewSignal(""),
-		SlimPlan:      ui.NewSignalFunc[*media.SlimmingPlan](nil, nil),
-		SlimRunning:   ui.NewSignal(false),
-		SlimProgress:  ui.NewSignal(0.0),
-		SlimScan:      ui.NewSignalFunc[*media.SlimScanEvent](nil, nil),
-		SlimScanFrame: ui.NewSignalFunc[*ui.Bitmap](nil, nil),
+		SlimProfile:      ui.NewSignal("均衡"),
+		SlimCodec:        ui.NewSignal("HEVC / H.265"),
+		SlimFormat:       ui.NewSignal(initSlimFormat),
+		SlimAnalysis:     ui.NewSignal(""),
+		SlimStatus:       ui.NewSignal(""),
+		SlimPlan:         ui.NewSignalFunc[*media.SlimmingPlan](nil, nil),
+		SlimRunning:      ui.NewSignal(false),
+		SlimProgress:     ui.NewSignal(0.0),
+		SlimScan:         ui.NewSignalFunc[*media.SlimScanEvent](nil, nil),
+		SlimScanFrame:    ui.NewSignalFunc[*ui.Bitmap](nil, nil),
+		SlimConfirmOpen:  ui.NewSignal(false),
+		SlimConfirmTitle: ui.NewSignal(""),
+		SlimConfirmBody:  ui.NewSignal(""),
 
 		ExportRunning:    ui.NewSignal(false),
 		ExportProgress:   ui.NewSignal(0.0),
@@ -526,7 +532,7 @@ func (a *AppState) ToggleGPU() {
 	a.UseGPU.Set(next)
 	a.HardwareAccelPref.Set(next)
 	a.persistSettings()
-	if a.SlimPlan.Peek() != nil {
+	if a.SlimPlan.Peek() != nil || a.SlimRunning.Peek() {
 		a.InvalidateSlimPlan()
 	}
 }
@@ -560,6 +566,10 @@ func (a *AppState) TriggerPrimaryExport() {
 	case ModeSlim:
 		if a.CanExportSlim() {
 			a.RunSlimExport()
+		} else if a.VideoInfo.Peek() != nil && !a.SlimRunning.Peek() && a.SlimPlan.Peek() == nil {
+			msg := "请先点击“分析画面与体积”完成分析后再导出。"
+			a.SlimStatus.Set(msg)
+			a.StatusText.Set(msg)
 		}
 	}
 }
@@ -812,6 +822,7 @@ func (a *AppState) clearActiveAsset() {
 	a.SlimPlan.Set(nil)
 	a.SlimScan.Set(nil)
 	a.SlimScanFrame.Set(nil)
+	a.SlimConfirmOpen.Set(false)
 	a.SlimAnalysis.Set("")
 	a.SlimStatus.Set("")
 	if old := a.NativePlayer.Peek(); old != nil {
@@ -948,6 +959,7 @@ func (a *AppState) loadAsset(asset VideoAsset) {
 	a.SlimProgress.Set(0)
 	a.SlimScan.Set(nil)
 	a.SlimScanFrame.Set(nil)
+	a.SlimConfirmOpen.Set(false)
 	a.SlimAnalysis.Set("")
 	a.SlimStatus.Set("")
 	a.CompStatus.Set("")
@@ -1473,6 +1485,9 @@ func (a *AppState) SetMode(m Mode) {
 	}
 	if m == ModeCrop || m == ModeCompress || m == ModeSlim {
 		a.StopPlayback()
+	}
+	if m != ModeSlim {
+		a.SlimConfirmOpen.Set(false)
 	}
 	a.Mode.Set(m)
 	if m == ModeEdit || m == ModeCrop {
@@ -3788,6 +3803,7 @@ func (a *AppState) InvalidateSlimPlan() {
 	atomic.AddUint64(&a.slimRunSeq, 1)
 	a.cancelField(&a.slimCancel)
 	a.cancelField(&a.slimScanFrameCancel)
+	a.SlimConfirmOpen.Set(false)
 	a.SlimPlan.Set(nil)
 	a.SlimRunning.Set(false)
 	a.SlimProgress.Set(0)
@@ -3839,6 +3855,7 @@ func (a *AppState) updateSlimScanPreviewFrame(runSeq uint64, path string, ts flo
 }
 
 func (a *AppState) ToggleAnalyzeSlim() {
+	a.SlimConfirmOpen.Set(false)
 	if a.SlimRunning.Peek() {
 		atomic.AddUint64(&a.slimRunSeq, 1)
 		a.cancelField(&a.slimCancel)
@@ -3848,6 +3865,9 @@ func (a *AppState) ToggleAnalyzeSlim() {
 		a.SlimScan.Set(nil)
 		a.SlimScanFrame.Set(nil)
 		a.SlimAnalysis.Set("分析已取消。")
+		return
+	}
+	if a.ExportRunning.Peek() {
 		return
 	}
 	path := a.InputPath.Peek()
@@ -3942,24 +3962,254 @@ func (a *AppState) ToggleAnalyzeSlim() {
 	}()
 }
 
+type SlimAdvisory int
+
+const (
+	SlimAdvisoryRecommended SlimAdvisory = iota
+	SlimAdvisorySmallSaving
+	SlimAdvisoryLarger
+	SlimAdvisoryQualityFallback
+)
+
+type slimPlanAssessment struct {
+	Advisory       SlimAdvisory
+	NeedsConfirm   bool
+	SavingPct      float64
+	GrowthPct      float64
+	InlineHint     string
+	ConfirmTitle   string
+	ConfirmMessage string
+}
+
+type slimExportOutcome struct {
+	DeleteOutput bool
+	StatusMsg    string
+	TaskDetail   string
+}
+
+func assessSlimPlan(plan media.SlimmingPlan, sourceBytes int64) slimPlanAssessment {
+	if plan.MinimumSSIM <= 0 {
+		res := slimPlanAssessment{
+			Advisory:     SlimAdvisoryQualityFallback,
+			NeedsConfirm: true,
+			InlineHint:   fmt.Sprintf("样本未达到所选保真标准（已回退至 CRF %d），暂不建议瘦身；仍可点击下方按钮并在确认后导出。", plan.CRF),
+			ConfirmTitle: "样本未达保真标准，仍要导出？",
+		}
+		sizeDesc := ""
+		if sourceBytes > 0 && plan.EstimatedBytes > 0 {
+			res.SavingPct = 100.0 * (1.0 - float64(plan.EstimatedBytes)/float64(sourceBytes))
+			switch {
+			case plan.EstimatedBytes > sourceBytes:
+				res.GrowthPct = 100.0 * (float64(plan.EstimatedBytes)/float64(sourceBytes) - 1.0)
+				sizeDesc = fmt.Sprintf("预计输出约 %s，比源文件 %s 大 %.1f%%（约增加 %s）。",
+					media.FormatBytes(plan.EstimatedBytes), media.FormatBytes(sourceBytes), res.GrowthPct, media.FormatBytes(plan.EstimatedBytes-sourceBytes))
+			case plan.EstimatedBytes == sourceBytes:
+				sizeDesc = fmt.Sprintf("预计输出约 %s，与源文件体积基本持平。", media.FormatBytes(plan.EstimatedBytes))
+			default:
+				sizeDesc = fmt.Sprintf("预计输出约 %s（源文件 %s，预计%s）。",
+					media.FormatBytes(plan.EstimatedBytes), media.FormatBytes(sourceBytes), formatSaved(res.SavingPct))
+			}
+		} else if plan.EstimatedBytes > 0 {
+			sizeDesc = fmt.Sprintf("预计输出约 %s。", media.FormatBytes(plan.EstimatedBytes))
+		}
+		if sizeDesc != "" {
+			res.ConfirmMessage = fmt.Sprintf("所有采样档位均未达到所选画质目标的 SSIM 保真标准，分析已回退到高画质候选 CRF %d。\n%s\n\n继续导出可能导致画质未达所选保真标准，且体积可能无法明显缩小。确认后将按回退参数导出并保留输出文件（源文件保持不变）。",
+				plan.CRF, sizeDesc)
+		} else {
+			res.ConfirmMessage = fmt.Sprintf("所有采样档位均未达到所选画质目标的 SSIM 保真标准，分析已回退到高画质候选 CRF %d。\n\n继续导出可能导致画质未达所选保真标准，且体积可能无法明显缩小。确认后将按回退参数导出并保留输出文件（源文件保持不变）。",
+				plan.CRF)
+		}
+		return res
+	}
+
+	if sourceBytes <= 0 {
+		if !plan.ExpectedToShrink {
+			return slimPlanAssessment{
+				Advisory:     SlimAdvisoryLarger,
+				NeedsConfirm: true,
+				InlineHint:   "当前方案预计不会缩小体积，暂不建议瘦身；仍可点击下方按钮并在确认后导出。",
+				ConfirmTitle: "预计体积未缩小，仍要导出？",
+				ConfirmMessage: fmt.Sprintf("当前样本复核参数为 CRF %d（平均 SSIM %.4f，最低 %.4f），预计输出约 %s，预计不会小于源文件。\n\n继续重编码可能无法节省空间并引入额外画质损耗。确认后将按此参数导出并保留输出文件（源文件保持不变）。",
+					plan.CRF, plan.AverageSSIM, plan.MinimumSSIM, media.FormatBytes(plan.EstimatedBytes)),
+			}
+		}
+		return slimPlanAssessment{Advisory: SlimAdvisoryRecommended}
+	}
+
+	saving := 100.0 * (1.0 - float64(plan.EstimatedBytes)/float64(sourceBytes))
+	switch {
+	case !plan.ExpectedToShrink || plan.EstimatedBytes >= sourceBytes:
+		if plan.EstimatedBytes > sourceBytes {
+			growthPct := 100.0 * (float64(plan.EstimatedBytes)/float64(sourceBytes) - 1.0)
+			diffBytes := plan.EstimatedBytes - sourceBytes
+			return slimPlanAssessment{
+				Advisory:     SlimAdvisoryLarger,
+				NeedsConfirm: true,
+				SavingPct:    saving,
+				GrowthPct:    growthPct,
+				InlineHint:   fmt.Sprintf("当前方案预计比源文件大 %.1f%%（增加 %s），暂不建议瘦身；仍可点击下方按钮并在确认后导出。", growthPct, media.FormatBytes(diffBytes)),
+				ConfirmTitle: "预计输出大于源文件，仍要导出？",
+				ConfirmMessage: fmt.Sprintf("当前样本复核参数为 CRF %d（平均 SSIM %.4f，最低 %.4f）。\n预计输出约 %s，比源文件 %s 大 %.1f%%（约增加 %s）。\n\n源视频本身已高度压缩，继续重编码很可能导致体积变大并引入额外画质损耗。确认后将按此参数导出并保留输出文件（源文件保持不变）。",
+					plan.CRF, plan.AverageSSIM, plan.MinimumSSIM,
+					media.FormatBytes(plan.EstimatedBytes), media.FormatBytes(sourceBytes), growthPct, media.FormatBytes(diffBytes)),
+			}
+		}
+		return slimPlanAssessment{
+			Advisory:     SlimAdvisoryLarger,
+			NeedsConfirm: true,
+			SavingPct:    saving,
+			InlineHint:   "当前方案预计与源文件体积持平，暂不建议瘦身；仍可点击下方按钮并在确认后导出。",
+			ConfirmTitle: "预计体积未缩小，仍要导出？",
+			ConfirmMessage: fmt.Sprintf("当前样本复核参数为 CRF %d（平均 SSIM %.4f，最低 %.4f）。\n预计输出约 %s，与源文件 %s 基本持平，无法明显节省空间。\n\n继续重编码可能几乎不省空间并引入额外画质损耗。确认后将按此参数导出并保留输出文件（源文件保持不变）。",
+				plan.CRF, plan.AverageSSIM, plan.MinimumSSIM,
+				media.FormatBytes(plan.EstimatedBytes), media.FormatBytes(sourceBytes)),
+		}
+	case saving < 5:
+		savedBytes := sourceBytes - plan.EstimatedBytes
+		savedText := formatSaved(saving)
+		return slimPlanAssessment{
+			Advisory:     SlimAdvisorySmallSaving,
+			NeedsConfirm: true,
+			SavingPct:    saving,
+			InlineHint:   fmt.Sprintf("当前方案预计仅%s（约 %s，不足 5%%），暂不建议瘦身；仍可点击下方按钮并在确认后导出。", savedText, media.FormatBytes(savedBytes)),
+			ConfirmTitle: "预计节省不足 5%，仍要导出？",
+			ConfirmMessage: fmt.Sprintf("当前样本复核参数为 CRF %d（平均 SSIM %.4f，最低 %.4f）。\n预计输出约 %s（源文件 %s），预计仅%s（约减少 %s）。\n\n节省空间有限，且实际输出可能更接近源文件体积。确认后将按此参数导出并保留输出文件（源文件保持不变）。",
+				plan.CRF, plan.AverageSSIM, plan.MinimumSSIM,
+				media.FormatBytes(plan.EstimatedBytes), media.FormatBytes(sourceBytes), savedText, media.FormatBytes(savedBytes)),
+		}
+	default:
+		return slimPlanAssessment{
+			Advisory:  SlimAdvisoryRecommended,
+			SavingPct: saving,
+		}
+	}
+}
+
+func evaluateSlimExportOutcome(sourceBytes, outputBytes int64, outName string, forced bool) slimExportOutcome {
+	if sourceBytes <= 0 || outputBytes <= 0 {
+		if outputBytes > 0 {
+			return slimExportOutcome{
+				StatusMsg:  fmt.Sprintf("瘦身完成：%s（%s）", media.FormatBytes(outputBytes), outName),
+				TaskDetail: "已完成",
+			}
+		}
+		return slimExportOutcome{
+			StatusMsg:  fmt.Sprintf("瘦身完成（%s）", outName),
+			TaskDetail: "已完成",
+		}
+	}
+
+	saving := 100.0 * (1.0 - float64(outputBytes)/float64(sourceBytes))
+	if saving >= 5 {
+		return slimExportOutcome{
+			StatusMsg:  fmt.Sprintf("瘦身完成：%s · 实际节省 %.1f%%（%s）", media.FormatBytes(outputBytes), saving, outName),
+			TaskDetail: "已完成",
+		}
+	}
+
+	if forced {
+		switch {
+		case outputBytes > sourceBytes:
+			growthPct := 100.0 * (float64(outputBytes)/float64(sourceBytes) - 1.0)
+			return slimExportOutcome{
+				StatusMsg:  fmt.Sprintf("已按确认导出：%s（比源文件大 %.1f%%，已保留输出：%s）", media.FormatBytes(outputBytes), growthPct, outName),
+				TaskDetail: fmt.Sprintf("已保留输出（比源文件大 %.1f%%）", growthPct),
+			}
+		case outputBytes == sourceBytes:
+			return slimExportOutcome{
+				StatusMsg:  fmt.Sprintf("已按确认导出：%s（与源文件体积持平，已保留输出：%s）", media.FormatBytes(outputBytes), outName),
+				TaskDetail: "已保留输出（与源文件持平）",
+			}
+		default:
+			savedText := formatSaved(saving)
+			return slimExportOutcome{
+				StatusMsg:  fmt.Sprintf("已按确认导出：%s · 实际%s（不足 5%%，已保留输出：%s）", media.FormatBytes(outputBytes), savedText, outName),
+				TaskDetail: fmt.Sprintf("已保留输出（实际%s）", savedText),
+			}
+		}
+	}
+
+	switch {
+	case outputBytes > sourceBytes:
+		growthPct := 100.0 * (float64(outputBytes)/float64(sourceBytes) - 1.0)
+		return slimExportOutcome{
+			DeleteOutput: true,
+			StatusMsg:    fmt.Sprintf("实际输出 %s（比源文件大 %.1f%%，与预计不符），已删除临时输出；源视频保持不变。", media.FormatBytes(outputBytes), growthPct),
+			TaskDetail:   fmt.Sprintf("实际输出 %s（比源文件大 %.1f%%），已删除临时输出", media.FormatBytes(outputBytes), growthPct),
+		}
+	case outputBytes == sourceBytes:
+		return slimExportOutcome{
+			DeleteOutput: true,
+			StatusMsg:    fmt.Sprintf("实际输出 %s（与源文件持平，与预计不符），已删除临时输出；源视频保持不变。", media.FormatBytes(outputBytes)),
+			TaskDetail:   fmt.Sprintf("实际输出 %s（与源文件持平），已删除临时输出", media.FormatBytes(outputBytes)),
+		}
+	default:
+		savedText := formatSaved(saving)
+		return slimExportOutcome{
+			DeleteOutput: true,
+			StatusMsg:    fmt.Sprintf("实际输出 %s（实际%s，不足 5%%，与预计不符），已删除临时输出；源视频保持不变。", media.FormatBytes(outputBytes), savedText),
+			TaskDetail:   fmt.Sprintf("实际输出 %s（实际%s，不足 5%%），已删除临时输出", media.FormatBytes(outputBytes), savedText),
+		}
+	}
+}
+
+func (a *AppState) slimAssessmentTracked() (slimPlanAssessment, bool) {
+	info := a.VideoInfo.Get()
+	plan := a.SlimPlan.Get()
+	if info == nil || plan == nil {
+		return slimPlanAssessment{}, false
+	}
+	return assessSlimPlan(*plan, info.SourceBytes), true
+}
+
 func (a *AppState) CanExportSlim() bool {
 	if a.ExportRunning.Get() || a.SlimRunning.Get() {
 		return false
 	}
 	info := a.VideoInfo.Get()
 	plan := a.SlimPlan.Get()
-	if info == nil || plan == nil || !plan.ExpectedToShrink || plan.MinimumSSIM <= 0 {
-		return false
-	}
-	if info.SourceBytes <= 0 {
-		return true
-	}
-	saving := 100.0 * (1.0 - float64(plan.EstimatedBytes)/float64(info.SourceBytes))
-	return saving >= 5
+	return info != nil && plan != nil
 }
 
 func (a *AppState) RunSlimExport() {
-	if a.ExportRunning.Peek() {
+	if a.ExportRunning.Peek() || a.SlimRunning.Peek() {
+		return
+	}
+	path := a.InputPath.Peek()
+	info := a.VideoInfo.Peek()
+	if path == "" || info == nil {
+		return
+	}
+	plan := a.SlimPlan.Peek()
+	if plan == nil {
+		msg := "请先点击“分析画面与体积”完成分析后再导出。"
+		a.SlimStatus.Set(msg)
+		a.StatusText.Set(msg)
+		return
+	}
+	assessment := assessSlimPlan(*plan, info.SourceBytes)
+	if assessment.NeedsConfirm {
+		a.SlimConfirmTitle.Set(assessment.ConfirmTitle)
+		a.SlimConfirmBody.Set(assessment.ConfirmMessage)
+		a.SlimConfirmOpen.Set(true)
+		return
+	}
+	a.startSlimExport(false)
+}
+
+func (a *AppState) ConfirmSlimExport() {
+	a.SlimConfirmOpen.Set(false)
+	if a.ExportRunning.Peek() || a.SlimRunning.Peek() {
+		return
+	}
+	if a.InputPath.Peek() == "" || a.VideoInfo.Peek() == nil || a.SlimPlan.Peek() == nil {
+		return
+	}
+	a.startSlimExport(true)
+}
+
+func (a *AppState) startSlimExport(forced bool) {
+	if a.ExportRunning.Peek() || a.SlimRunning.Peek() {
 		return
 	}
 	path := a.InputPath.Peek()
@@ -3982,7 +4232,11 @@ func (a *AppState) RunSlimExport() {
 	}
 
 	ctx := a.beginExport("智能瘦身", "正在进行视频瘦身", outDir)
-	a.SlimStatus.Set("正在按采样建议进行瘦身…")
+	if forced {
+		a.SlimStatus.Set("正在按已确认的参数进行瘦身导出…")
+	} else {
+		a.SlimStatus.Set("正在按采样建议进行瘦身…")
+	}
 	infoCopy := *info
 	planCopy := *plan
 
@@ -4004,6 +4258,7 @@ func (a *AppState) RunSlimExport() {
 			OutputHeight:      planCopy.OutputHeight,
 			SquarePixels:      planCopy.SquarePixels,
 		})
+		var outcome slimExportOutcome
 		if err != nil {
 			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
 				a.markExportTask(TaskCancelled, "瘦身已取消")
@@ -4011,15 +4266,8 @@ func (a *AppState) RunSlimExport() {
 				a.markExportTask(TaskFailed, err.Error())
 			}
 		} else {
-			saving := 0.0
-			if infoCopy.SourceBytes > 0 {
-				saving = 100.0 * (1.0 - float64(size)/float64(infoCopy.SourceBytes))
-			}
-			if saving < 5 {
-				a.markExportTask(TaskDone, "实际节省不足 5%，已删除临时输出")
-			} else {
-				a.markExportTask(TaskDone, "已完成")
-			}
+			outcome = evaluateSlimExportOutcome(infoCopy.SourceBytes, size, filepath.Base(outPath), forced)
+			a.markExportTask(TaskDone, outcome.TaskDetail)
 		}
 		a.post(func() {
 			if err != nil {
@@ -4032,21 +4280,15 @@ func (a *AppState) RunSlimExport() {
 				}
 				return
 			}
-			saving := 0.0
-			if infoCopy.SourceBytes > 0 {
-				saving = 100.0 * (1.0 - float64(size)/float64(infoCopy.SourceBytes))
-			}
-			if saving < 5 {
+			if outcome.DeleteOutput {
 				_ = os.Remove(outPath)
-				msg := "实际节省不足 5%，已删除临时输出；源视频保持不变。"
-				a.SlimStatus.Set(msg)
-				a.StatusText.Set(msg)
+				a.SlimStatus.Set(outcome.StatusMsg)
+				a.StatusText.Set(outcome.StatusMsg)
 				return
 			}
-			msg := fmt.Sprintf("瘦身完成：%s · 节省 %.1f%%（%s）", media.FormatBytes(size), saving, filepath.Base(outPath))
 			a.lastExportPath.Set(outPath)
-			a.SlimStatus.Set(msg)
-			a.StatusText.Set(msg)
+			a.SlimStatus.Set(outcome.StatusMsg)
+			a.StatusText.Set(outcome.StatusMsg)
 		})
 	}()
 }
@@ -4341,7 +4583,22 @@ func formatSlimPartialSummary(partial media.SlimmingPlan, sourceBytes int64) str
 
 func formatSlimFinalSummary(plan media.SlimmingPlan, sourceBytes int64) string {
 	if plan.MinimumSSIM <= 0 {
-		return "样本没有找到满足所选保真标准的设置；分析已回退到高画质候选，暂不建议导出。"
+		if sourceBytes > 0 && plan.EstimatedBytes > 0 {
+			switch {
+			case plan.EstimatedBytes > sourceBytes:
+				growthPct := 100.0 * (float64(plan.EstimatedBytes)/float64(sourceBytes) - 1.0)
+				return fmt.Sprintf("样本未达到所选保真标准，已回退到高画质候选 CRF %d（暂不建议瘦身）。\n预计 %s（不小于源文件 %s，预计变大 %.1f%%，增加 %s）。",
+					plan.CRF, media.FormatBytes(plan.EstimatedBytes), media.FormatBytes(sourceBytes), growthPct, media.FormatBytes(plan.EstimatedBytes-sourceBytes))
+			case plan.EstimatedBytes == sourceBytes:
+				return fmt.Sprintf("样本未达到所选保真标准，已回退到高画质候选 CRF %d（暂不建议瘦身）。\n预计 %s（不小于源文件，与源文件体积基本持平）。",
+					plan.CRF, media.FormatBytes(plan.EstimatedBytes))
+			default:
+				saving := 100.0 * (1.0 - float64(plan.EstimatedBytes)/float64(sourceBytes))
+				return fmt.Sprintf("样本未达到所选保真标准，已回退到高画质候选 CRF %d（暂不建议瘦身）。\n预计 %s（源文件 %s，预计%s）。",
+					plan.CRF, media.FormatBytes(plan.EstimatedBytes), media.FormatBytes(sourceBytes), formatSaved(saving))
+			}
+		}
+		return fmt.Sprintf("样本未达到所选保真标准，已回退到高画质候选 CRF %d，暂不建议瘦身。", plan.CRF)
 	}
 	extra := ""
 	if plan.SquarePixels {
@@ -4350,19 +4607,28 @@ func formatSlimFinalSummary(plan media.SlimmingPlan, sourceBytes int64) string {
 	header := fmt.Sprintf("建议 CRF %d · 平均 SSIM %.4f · 最低样本 SSIM %.4f%s",
 		plan.CRF, plan.AverageSSIM, plan.MinimumSSIM, extra)
 	if sourceBytes <= 0 {
+		if !plan.ExpectedToShrink {
+			return fmt.Sprintf("%s\n预计 %s（不小于源文件，暂不建议瘦身）。已按导出档位复核样本。",
+				header, media.FormatBytes(plan.EstimatedBytes))
+		}
 		return fmt.Sprintf("%s\n预计 %s。已按导出档位复核样本。", header, media.FormatBytes(plan.EstimatedBytes))
 	}
 	saving := 100.0 * (1.0 - float64(plan.EstimatedBytes)/float64(sourceBytes))
 	switch {
-	case !plan.ExpectedToShrink || saving <= 0:
-		return fmt.Sprintf("%s\n预计 %s（不小于源文件，暂不建议瘦身）。已按导出档位复核样本。",
+	case !plan.ExpectedToShrink || plan.EstimatedBytes >= sourceBytes:
+		if plan.EstimatedBytes > sourceBytes {
+			growthPct := 100.0 * (float64(plan.EstimatedBytes)/float64(sourceBytes) - 1.0)
+			return fmt.Sprintf("%s\n预计 %s（不小于源文件 %s，预计变大 %.1f%%，增加 %s，暂不建议瘦身）。已按导出档位复核样本。",
+				header, media.FormatBytes(plan.EstimatedBytes), media.FormatBytes(sourceBytes), growthPct, media.FormatBytes(plan.EstimatedBytes-sourceBytes))
+		}
+		return fmt.Sprintf("%s\n预计 %s（不小于源文件，与源文件体积基本持平，暂不建议瘦身）。已按导出档位复核样本。",
 			header, media.FormatBytes(plan.EstimatedBytes))
 	case saving < 5:
-		return fmt.Sprintf("%s\n预计 %s（仅节省 %.1f%%，不足 5%%，暂不建议瘦身）。已按导出档位复核样本。",
-			header, media.FormatBytes(plan.EstimatedBytes), saving)
+		return fmt.Sprintf("%s\n预计 %s（仅%s，约减少 %s，不足 5%%，暂不建议瘦身）。已按导出档位复核样本。",
+			header, media.FormatBytes(plan.EstimatedBytes), formatSaved(saving), media.FormatBytes(sourceBytes-plan.EstimatedBytes))
 	default:
-		return fmt.Sprintf("%s\n预计 %s，预计节省 %.1f%%。已按导出档位复核样本。",
-			header, media.FormatBytes(plan.EstimatedBytes), saving)
+		return fmt.Sprintf("%s\n预计 %s，预计节省 %.1f%%（约减少 %s）。已按导出档位复核样本。",
+			header, media.FormatBytes(plan.EstimatedBytes), saving, media.FormatBytes(sourceBytes-plan.EstimatedBytes))
 	}
 }
 

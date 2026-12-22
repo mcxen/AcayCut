@@ -320,8 +320,11 @@ func (a *AppState) OnDefaultExportFormatChanged() {
 		label := defaultFormatLabel(fmtKey)
 		a.ExportFormat.Set(label)
 		a.CompFormat.Set(label)
-		if label == "MP4" || label == "MKV" {
+		if (label == "MP4" || label == "MKV") && a.SlimFormat.Peek() != label {
 			a.SlimFormat.Set(label)
+			if a.SlimPlan.Peek() != nil || a.SlimRunning.Peek() {
+				a.InvalidateSlimPlan()
+			}
 		}
 	} else if path := a.InputPath.Peek(); path != "" {
 		a.ExportFormat.Set(formatForVideoPath(path))
@@ -345,8 +348,9 @@ func (a *AppState) OnDefaultEncoderChanged() {
 func (a *AppState) OnHardwareAccelChanged() {
 	enabled := a.HardwareAccelPref.Peek()
 	if a.GPUInfo.Peek().Available() {
+		prev := a.UseGPU.Peek()
 		a.UseGPU.Set(enabled)
-		if a.SlimPlan.Peek() != nil {
+		if prev != enabled && (a.SlimPlan.Peek() != nil || a.SlimRunning.Peek()) {
 			a.InvalidateSlimPlan()
 		}
 	} else {
@@ -406,6 +410,7 @@ func (a *AppState) ResetDefaultSettings() {
 	} else {
 		a.ExportFormat.Set("MP4")
 	}
+	prevSlimFormat := a.SlimFormat.Peek()
 	a.CompFormat.Set("MP4")
 	a.SlimFormat.Set("MP4")
 
@@ -417,9 +422,11 @@ func (a *AppState) ResetDefaultSettings() {
 	a.CompCodec.Set(encoderLabel(def.DefaultEncoder))
 	a.UpdateCompressionEstimate()
 
+	prevUseGPU := a.UseGPU.Peek()
+	nextUseGPU := a.GPUInfo.Peek().Available() && def.HardwareAccelEnabled()
 	a.HardwareAccelPref.Set(def.HardwareAccelEnabled())
-	a.UseGPU.Set(a.GPUInfo.Peek().Available() && def.HardwareAccelEnabled())
-	if a.SlimPlan.Peek() != nil {
+	a.UseGPU.Set(nextUseGPU)
+	if (prevSlimFormat != "MP4" || prevUseGPU != nextUseGPU) && (a.SlimPlan.Peek() != nil || a.SlimRunning.Peek()) {
 		a.InvalidateSlimPlan()
 	}
 

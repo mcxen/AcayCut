@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/mcxen/AcayCut/internal/media"
 )
 
@@ -131,13 +132,13 @@ func TestFormatSlimScanHUDCompactAndFull(t *testing.T) {
 func TestFormatSlimFinalSummaryNoNegativeSaving(t *testing.T) {
 	larger := media.SlimmingPlan{CRF: 18, AverageSSIM: 0.9926, MinimumSSIM: 0.9919, EstimatedBytes: 56_100_000, ExpectedToShrink: false}
 	msgLarger := formatSlimFinalSummary(larger, 35_230_000)
-	if strings.Contains(msgLarger, "-") || !strings.Contains(msgLarger, "不小于源文件") {
+	if strings.Contains(msgLarger, "-") || !strings.Contains(msgLarger, "不小于源文件") || !strings.Contains(msgLarger, "预计变大 59.2%") {
 		t.Errorf("unexpected larger-than-source summary: %q", msgLarger)
 	}
 
 	smallSaving := media.SlimmingPlan{CRF: 22, AverageSSIM: 0.9910, MinimumSSIM: 0.9901, EstimatedBytes: 34_200_000, ExpectedToShrink: true}
 	msgSmall := formatSlimFinalSummary(smallSaving, 35_230_000)
-	if !strings.Contains(msgSmall, "不足 5%") {
+	if !strings.Contains(msgSmall, "不足 5%") || !strings.Contains(msgSmall, "节省 2.9%") {
 		t.Errorf("unexpected <5%% saving summary: %q", msgSmall)
 	}
 
@@ -145,5 +146,204 @@ func TestFormatSlimFinalSummaryNoNegativeSaving(t *testing.T) {
 	msgGood := formatSlimFinalSummary(goodSaving, 35_230_000)
 	if !strings.Contains(msgGood, "预计节省 48.9%") {
 		t.Errorf("unexpected good saving summary: %q", msgGood)
+	}
+
+	fallback := media.SlimmingPlan{CRF: 18, EstimatedBytes: 40_000_000, ExpectedToShrink: false}
+	msgFallback := formatSlimFinalSummary(fallback, 35_230_000)
+	if !strings.Contains(msgFallback, "未达到所选保真标准") || !strings.Contains(msgFallback, "CRF 18") || !strings.Contains(msgFallback, "预计变大") {
+		t.Errorf("unexpected fallback summary: %q", msgFallback)
+	}
+}
+
+func newTestSlimAppState(info *media.VideoInfo, plan *media.SlimmingPlan) *AppState {
+	return &AppState{
+		InputPath:        ui.NewSignal("/tmp/nature-lake-mountains.mp4"),
+		VideoInfo:        ui.NewSignalFunc[*media.VideoInfo](info, nil),
+		StatusText:       ui.NewSignal(""),
+		SlimProfile:      ui.NewSignal("均衡"),
+		SlimCodec:        ui.NewSignal("HEVC / H.265"),
+		SlimFormat:       ui.NewSignal("MP4"),
+		SlimAnalysis:     ui.NewSignal(""),
+		SlimStatus:       ui.NewSignal(""),
+		SlimPlan:         ui.NewSignalFunc[*media.SlimmingPlan](plan, nil),
+		SlimRunning:      ui.NewSignal(false),
+		SlimProgress:     ui.NewSignal(0.0),
+		SlimScan:         ui.NewSignalFunc[*media.SlimScanEvent](nil, nil),
+		SlimScanFrame:    ui.NewSignalFunc[*ui.Bitmap](nil, nil),
+		SlimConfirmOpen:  ui.NewSignal(false),
+		SlimConfirmTitle: ui.NewSignal(""),
+		SlimConfirmBody:  ui.NewSignal(""),
+		ExportRunning:    ui.NewSignal(false),
+	}
+}
+
+func TestCanExportSlimStates(t *testing.T) {
+	info := &media.VideoInfo{SourceBytes: 35_230_000, Duration: 48.4}
+	largerPlan := &media.SlimmingPlan{CRF: 18, AverageSSIM: 0.9926, MinimumSSIM: 0.9919, EstimatedBytes: 56_100_000, ExpectedToShrink: false}
+	smallSavingPlan := &media.SlimmingPlan{CRF: 22, AverageSSIM: 0.9910, MinimumSSIM: 0.9901, EstimatedBytes: 34_200_000, ExpectedToShrink: true}
+	fallbackPlan := &media.SlimmingPlan{CRF: 18, EstimatedBytes: 40_000_000, ExpectedToShrink: false}
+	goodPlan := &media.SlimmingPlan{CRF: 26, AverageSSIM: 0.9850, MinimumSSIM: 0.9810, EstimatedBytes: 18_000_000, ExpectedToShrink: true}
+
+	tests := []struct {
+		name          string
+		info          *media.VideoInfo
+		plan          *media.SlimmingPlan
+		slimRunning   bool
+		exportRunning bool
+		wantCanExport bool
+	}{
+		{name: "no video", info: nil, plan: goodPlan, wantCanExport: false},
+		{name: "no plan", info: info, plan: nil, wantCanExport: false},
+		{name: "expected larger than source", info: info, plan: largerPlan, wantCanExport: true},
+		{name: "saving below 5 percent", info: info, plan: smallSavingPlan, wantCanExport: true},
+		{name: "quality fallback", info: info, plan: fallbackPlan, wantCanExport: true},
+		{name: "recommended saving", info: info, plan: goodPlan, wantCanExport: true},
+		{name: "slim analysis running", info: info, plan: goodPlan, slimRunning: true, wantCanExport: false},
+		{name: "export running", info: info, plan: goodPlan, exportRunning: true, wantCanExport: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newTestSlimAppState(tc.info, tc.plan)
+			app.SlimRunning.Set(tc.slimRunning)
+			app.ExportRunning.Set(tc.exportRunning)
+			if got := app.CanExportSlim(); got != tc.wantCanExport {
+				t.Errorf("CanExportSlim() = %v, want %v", got, tc.wantCanExport)
+			}
+		})
+	}
+}
+
+func TestAssessSlimPlanAndConfirmationFlow(t *testing.T) {
+	info := &media.VideoInfo{SourceBytes: 35_230_000, Duration: 48.4}
+
+	t.Run("larger than source opens confirmation", func(t *testing.T) {
+		plan := &media.SlimmingPlan{CRF: 18, AverageSSIM: 0.9926, MinimumSSIM: 0.9919, EstimatedBytes: 56_100_000, ExpectedToShrink: false}
+		a := assessSlimPlan(*plan, info.SourceBytes)
+		if a.Advisory != SlimAdvisoryLarger || !a.NeedsConfirm {
+			t.Fatalf("unexpected assessment: %+v", a)
+		}
+		if !strings.Contains(a.ConfirmMessage, "59.2%") || !strings.Contains(a.InlineHint, "59.2%") {
+			t.Errorf("expected growth percentage in messages: hint=%q msg=%q", a.InlineHint, a.ConfirmMessage)
+		}
+
+		app := newTestSlimAppState(info, plan)
+		app.RunSlimExport()
+		if !app.SlimConfirmOpen.Peek() {
+			t.Fatalf("expected SlimConfirmOpen=true when clicking export on larger plan")
+		}
+		if app.ExportRunning.Peek() {
+			t.Fatalf("export should not start before user confirms")
+		}
+		if !strings.Contains(app.SlimConfirmTitle.Peek(), "大于源文件") {
+			t.Errorf("unexpected confirm title: %q", app.SlimConfirmTitle.Peek())
+		}
+
+		// Parameter invalidation must dismiss any open confirmation dialog.
+		app.InvalidateSlimPlan()
+		if app.SlimConfirmOpen.Peek() || app.SlimPlan.Peek() != nil {
+			t.Errorf("InvalidateSlimPlan should close confirm dialog and clear plan")
+		}
+	})
+
+	t.Run("small saving opens confirmation", func(t *testing.T) {
+		plan := &media.SlimmingPlan{CRF: 22, AverageSSIM: 0.9910, MinimumSSIM: 0.9901, EstimatedBytes: 34_200_000, ExpectedToShrink: true}
+		a := assessSlimPlan(*plan, info.SourceBytes)
+		if a.Advisory != SlimAdvisorySmallSaving || !a.NeedsConfirm {
+			t.Fatalf("unexpected assessment: %+v", a)
+		}
+		if !strings.Contains(a.ConfirmMessage, "2.9%") {
+			t.Errorf("expected saving percentage in confirm message: %q", a.ConfirmMessage)
+		}
+
+		app := newTestSlimAppState(info, plan)
+		app.RunSlimExport()
+		if !app.SlimConfirmOpen.Peek() {
+			t.Fatalf("expected SlimConfirmOpen=true when saving < 5%%")
+		}
+	})
+
+	t.Run("quality fallback opens confirmation", func(t *testing.T) {
+		plan := &media.SlimmingPlan{CRF: 18, EstimatedBytes: 40_000_000, ExpectedToShrink: false}
+		a := assessSlimPlan(*plan, info.SourceBytes)
+		if a.Advisory != SlimAdvisoryQualityFallback || !a.NeedsConfirm {
+			t.Fatalf("unexpected assessment: %+v", a)
+		}
+		app := newTestSlimAppState(info, plan)
+		app.RunSlimExport()
+		if !app.SlimConfirmOpen.Peek() {
+			t.Fatalf("expected SlimConfirmOpen=true when MinimumSSIM <= 0")
+		}
+	})
+
+	t.Run("recommended plan does not need confirmation", func(t *testing.T) {
+		plan := &media.SlimmingPlan{CRF: 26, AverageSSIM: 0.9850, MinimumSSIM: 0.9810, EstimatedBytes: 18_000_000, ExpectedToShrink: true}
+		a := assessSlimPlan(*plan, info.SourceBytes)
+		if a.Advisory != SlimAdvisoryRecommended || a.NeedsConfirm {
+			t.Fatalf("unexpected assessment: %+v", a)
+		}
+	})
+
+	t.Run("no plan sets helpful status message", func(t *testing.T) {
+		app := newTestSlimAppState(info, nil)
+		app.RunSlimExport()
+		if app.SlimConfirmOpen.Peek() {
+			t.Fatalf("did not expect confirm dialog without plan")
+		}
+		if !strings.Contains(app.SlimStatus.Peek(), "分析画面与体积") {
+			t.Errorf("expected prompt to analyze first, got %q", app.SlimStatus.Peek())
+		}
+	})
+}
+
+func TestEvaluateSlimExportOutcome(t *testing.T) {
+	const src = int64(35_230_000)
+
+	// Forced export larger than source: MUST NOT delete output, report actual growth.
+	forcedLarger := evaluateSlimExportOutcome(src, 42_000_000, "clip_slim.mp4", true)
+	if forcedLarger.DeleteOutput {
+		t.Errorf("forced export must not delete output file")
+	}
+	if !strings.Contains(forcedLarger.StatusMsg, "42 MB") || !strings.Contains(forcedLarger.StatusMsg, "大 19.2%") || !strings.Contains(forcedLarger.StatusMsg, "已保留输出") {
+		t.Errorf("unexpected forced larger status: %q", forcedLarger.StatusMsg)
+	}
+
+	// Forced export with <5% saving: MUST NOT delete output, report actual saving.
+	forcedSmall := evaluateSlimExportOutcome(src, 34_200_000, "clip_slim.mp4", true)
+	if forcedSmall.DeleteOutput {
+		t.Errorf("forced small-saving export must not delete output file")
+	}
+	if !strings.Contains(forcedSmall.StatusMsg, "节省 2.9%") || !strings.Contains(forcedSmall.StatusMsg, "已保留输出") {
+		t.Errorf("unexpected forced small-saving status: %q", forcedSmall.StatusMsg)
+	}
+
+	// Unforced export unexpectedly <5% saving: deletes temp output and reports actual size + saving.
+	unforcedSmall := evaluateSlimExportOutcome(src, 34_200_000, "clip_slim.mp4", false)
+	if !unforcedSmall.DeleteOutput {
+		t.Errorf("unforced <5%% saving should delete temp output")
+	}
+	if !strings.Contains(unforcedSmall.StatusMsg, "34.2 MB") || !strings.Contains(unforcedSmall.StatusMsg, "节省 2.9%") || !strings.Contains(unforcedSmall.StatusMsg, "与预计不符") {
+		t.Errorf("unexpected unforced small-saving status: %q", unforcedSmall.StatusMsg)
+	}
+
+	// Unforced export unexpectedly larger: deletes temp output and reports actual size + growth.
+	unforcedLarger := evaluateSlimExportOutcome(src, 42_000_000, "clip_slim.mp4", false)
+	if !unforcedLarger.DeleteOutput {
+		t.Errorf("unforced larger output should delete temp output")
+	}
+	if !strings.Contains(unforcedLarger.StatusMsg, "42 MB") || !strings.Contains(unforcedLarger.StatusMsg, "大 19.2%") {
+		t.Errorf("unexpected unforced larger status: %q", unforcedLarger.StatusMsg)
+	}
+
+	// Good saving: keeps output and reports actual saving.
+	good := evaluateSlimExportOutcome(src, 18_000_000, "clip_slim.mp4", false)
+	if good.DeleteOutput || !strings.Contains(good.StatusMsg, "实际节省 48.9%") {
+		t.Errorf("unexpected good export outcome: %+v", good)
+	}
+
+	// Unknown source size: does not delete output.
+	unknownSrc := evaluateSlimExportOutcome(0, 18_000_000, "clip_slim.mp4", false)
+	if unknownSrc.DeleteOutput {
+		t.Errorf("unknown source size should not delete output")
 	}
 }
