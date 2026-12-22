@@ -296,44 +296,6 @@ func (a *AppState) renderHeader() {
 					OnClick(a.Redo).
 					Children(func() { kubaiLine(kline.Redo2(), 15, withLineHovered(redoHovered)) })
 
-				updateHovered := ui.NewSignal(false)
-				ui.Button("").
-					Label(func() string {
-						if next := a.UpdateAvailable.Get(); next != "" {
-							return "有新版本 " + next
-						}
-						return "检查更新"
-					}).
-					Tooltip(a.UpdateTooltipText).
-					Style(
-						styleIconBtn,
-						s.Height(28),
-						s.MinWidth(28),
-						s.Padding(0, 6),
-						s.Gap(4),
-						s.When(func() bool { return a.UpdateAvailable.Get() != "" }, s.Of(
-							s.Background(colorRowActive),
-							s.TextColor(s.Palette.Accent),
-						)),
-					).
-					OnHover(updateHovered.Set).
-					Menu(a.BuildUpdateMenu).
-					Children(func() {
-						kubaiLine(kline.Sync(), 14,
-							withLineHovered(updateHovered),
-							withLineColorFunc(func() s.Color {
-								if a.UpdateAvailable.Get() != "" {
-									return s.Palette.Accent
-								}
-								return s.Palette.Text
-							}),
-						)
-						ui.Show(func() bool { return a.UpdateAvailable.Get() != "" }, func() {
-							ui.Text(func() string { return a.UpdateAvailable.Get() }).
-								Style(s.FontSize(11), s.FontWeight(s.Semibold), s.NoWrap(true))
-						})
-					})
-
 				settingsHovered := ui.NewSignal(false)
 				ui.Button("").
 					Label("设置").

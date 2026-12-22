@@ -403,57 +403,6 @@ func NewAppState(win *mygo.Window) *AppState {
 	return a
 }
 
-func (a *AppState) UpdateTooltipText() string {
-	ver := appupdater.VersionString()
-	if !mygo.Updater.Enabled() {
-		return fmt.Sprintf("检查更新（当前版本 %s · 此版本不支持自动更新：开发版或由包管理器安装）", ver)
-	}
-	if next := a.UpdateAvailable.Get(); next != "" {
-		return fmt.Sprintf("发现新版本 %s（当前版本 %s · 点击打开更新菜单）", next, ver)
-	}
-	if t := updater.LastCheck(); !t.IsZero() {
-		return fmt.Sprintf("检查更新（当前版本 %s · 上次检查 %s）", ver, t.Local().Format("01-02 15:04"))
-	}
-	return fmt.Sprintf("检查更新（当前版本 %s）", ver)
-}
-
-func (a *AppState) BuildUpdateMenu(m *ui.Menu) {
-	statusLabel := fmt.Sprintf("当前版本 %s", appupdater.VersionString())
-	if !mygo.Updater.Enabled() {
-		statusLabel += "（开发版/包管理器安装，无法自动更新）"
-	} else if next := updater.AvailableVersion(); next != "" {
-		statusLabel += fmt.Sprintf(" · 有新版本 %s", next)
-	} else if t := updater.LastCheck(); !t.IsZero() {
-		statusLabel += fmt.Sprintf(" · 上次检查 %s", t.Local().Format("01-02 15:04"))
-	}
-
-	m.Item("检查更新…").OnClick(updater.CheckForUpdates)
-
-	if mygo.Updater.Enabled() {
-		currentSource := a.UpdateSource.Peek()
-		autoCheck := updater.AutomaticChecks()
-		m.Separator()
-		m.Item("每天自动检查更新").Checked(autoCheck).OnClick(func() {
-			next := !autoCheck
-			updater.SetAutomaticChecks(next)
-			a.AutoUpdateChecks.Set(next)
-		})
-		m.Submenu("更新来源", func(sub *ui.Menu) {
-			for _, choice := range appupdater.SourceChoices {
-				c := choice
-				sub.Item(appupdater.SourceName(c)).Radio(c == currentSource).OnClick(func() {
-					a.UpdateSource.Set(c)
-					a.UpdateSourceLabel.Set(appupdater.SourceName(c))
-					_ = appupdater.SaveSource(c)
-					appupdater.ApplySource(c)
-				})
-			}
-		})
-	}
-	m.Separator()
-	m.Item(statusLabel).Disabled(true)
-}
-
 func (a *AppState) AttachContext(c *ui.Context) {
 	a.ctx = c
 	offUpdate := updater.OnChange(func() {
