@@ -133,22 +133,31 @@ func (a *AppState) renderSlimPreviewPane() {
 				p.Line(img.X+img.W-2-cornerLen, img.Y+img.H-2, img.X+img.W-2, img.Y+img.H-2, cornerW, cornerCol)
 				p.Line(img.X+img.W-2, img.Y+img.H-2-cornerLen, img.X+img.W-2, img.Y+img.H-2, cornerW, cornerCol)
 
-				// Top-left live telemetry pill.
-				hudText := formatSlimScanHUD(scan)
+				// Top-left live telemetry pill (clamped so it never overlaps the CRF strip on narrow windows).
+				hudRight := r.X + 12
+				hudText := formatSlimScanHUD(scan, r.W < 480)
 				if hudText != "" {
+					maxHUDW := float32(math.Max(80, float64(r.W-24)))
 					tl := p.ShapeText(hudText, s.Of(s.FontSize(11), s.FontWeight(s.Semibold), styleTabular), 0)
 					pw := tl.Width + 24
+					if pw > maxHUDW {
+						pw = maxHUDW
+					}
 					ph := tl.Height + 10
 					px := r.X + 12
 					py := r.Y + 12
-					p.Fill(ui.Rect{X: px, Y: py, W: pw, H: ph}, colorStagePill, 999)
-					p.Fill(ui.Rect{X: px + 8, Y: py + (ph-7)/2, W: 7, H: 7}, accent, 999)
-					p.Text(tl, px+19, py+5, s.RGB(255, 255, 255))
+					pillRect := ui.Rect{X: px, Y: py, W: pw, H: ph}
+					p.Fill(pillRect, colorStagePill, 999)
+					p.Clip(pillRect, 999, func() {
+						p.Fill(ui.Rect{X: px + 8, Y: py + (ph-7)/2, W: 7, H: 7}, accent, 999)
+						p.Text(tl, px+19, py+5, s.RGB(255, 255, 255))
+					})
+					hudRight = px + pw
 				}
 
-				// Top-right synchronized CRF tier strip.
+				// Top-right synchronized CRF tier strip (placed only in remaining horizontal room).
 				if scan != nil && (scan.CurrentCRF > 0 || len(scan.PassedCRFs) > 0 || len(scan.FailedCRFs) > 0) {
-					drawCRFLadderOverlay(p, r, scan)
+					drawCRFLadderOverlay(p, r, hudRight, scan)
 				}
 			}).
 			Children(func() {
@@ -199,18 +208,21 @@ func (a *AppState) renderSlimPreviewPane() {
 							}
 							return "正在分析样本区间"
 						}
-						if plan := a.SlimPlan.Get(); plan != nil && plan.MinimumSSIM > 0 {
-							return fmt.Sprintf("样本复核完成 · 建议 CRF %d", plan.CRF)
+						if plan := a.SlimPlan.Get(); plan != nil {
+							if plan.MinimumSSIM > 0 {
+								return fmt.Sprintf("样本复核完成 · 建议 CRF %d", plan.CRF)
+							}
+							return "样本未达到所选保真标准"
 						}
 						return "源文件参数"
-					}).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true))
+					}).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true), s.NoShrink(true))
 
 					ui.Text(func() string {
 						if info := a.VideoInfo.Get(); info != nil {
 							return media.FormatSourceInfo(*info)
 						}
 						return ""
-					}).Style(styleMutedSmall, s.SingleLine(true), styleTabular)
+					}).Tooltip(a.InputPath).Style(styleMutedSmall, s.SingleLine(true), s.MinWidth(0), styleTabular)
 				})
 
 				ui.Show(func() bool { return a.SlimScan.Get() != nil }, func() {
@@ -319,6 +331,9 @@ func (a *AppState) renderSlimPreviewPane() {
 								}
 							}
 							if !a.SlimRunning.Get() {
+								if failed > 0 && passed < len(scan.Samples) {
+									return fmt.Sprintf("共 %d 段样本 · 通过 %d 段 · 未达标 %d 段", len(scan.Samples), passed, failed)
+								}
 								return fmt.Sprintf("共 %d 段样本 · 通过 %d 段 · 绿色打勾表示达到 SSIM 阈值", len(scan.Samples), passed)
 							}
 							if scan.Phase == "extracting" {
@@ -329,7 +344,11 @@ func (a *AppState) renderSlimPreviewPane() {
 								status += fmt.Sprintf(" · 未达标 %d", failed)
 							}
 							if scan.BestCRF > 0 {
-								status += fmt.Sprintf(" · 当前最优 CRF %d（节省 %.1f%%）", scan.BestCRF, scan.BestSavingPct)
+								if scan.BestSavingPct >= 0.1 {
+									status += fmt.Sprintf(" · 当前最优 CRF %d（节省 %.1f%%）", scan.BestCRF, scan.BestSavingPct)
+								} else {
+									status += fmt.Sprintf(" · 当前候选 CRF %d", scan.BestCRF)
+								}
 							}
 							return status
 						}).Style(styleMutedSmall, s.SingleLine(true), styleTabular)
@@ -369,14 +388,18 @@ func slimScanTitle(scan *media.SlimScanEvent) string {
 	}
 }
 
-func formatSlimScanHUD(scan *media.SlimScanEvent) string {
+func formatSlimScanHUD(scan *media.SlimScanEvent, compact bool) string {
 	if scan == nil {
 		return "准备扫描样本…"
 	}
 	total := len(scan.Samples)
 	samplePart := ""
 	if scan.ActiveSampleIdx >= 0 && scan.ActiveSampleIdx < total {
-		samplePart = fmt.Sprintf("样本 %d/%d (%s)", scan.ActiveSampleIdx+1, total, media.FormatShortTime(scan.ActiveTimestamp))
+		if compact {
+			samplePart = fmt.Sprintf("样本 %d/%d", scan.ActiveSampleIdx+1, total)
+		} else {
+			samplePart = fmt.Sprintf("样本 %d/%d (%s)", scan.ActiveSampleIdx+1, total, media.FormatShortTime(scan.ActiveTimestamp))
+		}
 	}
 	var prefix string
 	switch scan.Phase {
@@ -403,7 +426,7 @@ func formatSlimScanHUD(scan *media.SlimScanEvent) string {
 	return out
 }
 
-func drawCRFLadderOverlay(p *ui.Painter, stageRect ui.Rect, scan *media.SlimScanEvent) {
+func drawCRFLadderOverlay(p *ui.Painter, stageRect ui.Rect, hudRight float32, scan *media.SlimScanEvent) {
 	ladderMap := map[int]bool{18: true, 22: true, 26: true, 30: true, 34: true, 38: true}
 	if scan.CurrentCRF > 0 {
 		ladderMap[scan.CurrentCRF] = true
@@ -434,14 +457,18 @@ func drawCRFLadderOverlay(p *ui.Painter, stageRect ui.Rect, scan *media.SlimScan
 	const gap = float32(4)
 	label := p.ShapeText("CRF", s.Of(s.FontSize(10), s.FontWeight(s.Semibold)), 0)
 	totalW := label.Width + 10 + float32(len(tiers))*(pillW+gap) - gap + 14
-	if totalW > stageRect.W-260 {
-		// Narrow stage: only show compact active CRF pill so it doesn't collide with HUD.
+	availW := (stageRect.X + stageRect.W - 12) - (hudRight + 10)
+	if totalW > availW {
+		// Narrow stage: only show compact active CRF pill if it fits without touching the HUD.
 		if scan.CurrentCRF <= 0 {
 			return
 		}
 		tl := p.ShapeText(fmt.Sprintf("CRF %d", scan.CurrentCRF), s.Of(s.FontSize(11), s.FontWeight(s.Semibold), styleTabular), 0)
 		bw := tl.Width + 16
 		bh := tl.Height + 8
+		if bw > availW {
+			return
+		}
 		p.Fill(ui.Rect{X: stageRect.X + stageRect.W - bw - 12, Y: stageRect.Y + 12, W: bw, H: bh}, s.Palette.Accent, 999)
 		p.Text(tl, stageRect.X+stageRect.W-bw-4, stageRect.Y+16, s.RGB(255, 255, 255))
 		return

@@ -286,6 +286,61 @@ func TestIsInterlaced(t *testing.T) {
 	}
 }
 
+func TestSlimEvalCacheKeyIsolation(t *testing.T) {
+	fp := fileFingerprint{path: "/tmp/video.mp4", size: 12345, modTimeNano: 99}
+	sk := slimSampleKey{resIdx: 0, crf: 26, sample: 0}
+
+	kVeryfast := slimEvalKey{fp: fp, encoder: "libx265", preset: "veryfast", deinterlace: false, sampleCount: 5, sampleDurMs: 1000}
+	kMedium := slimEvalKey{fp: fp, encoder: "libx265", preset: "medium", deinterlace: false, sampleCount: 5, sampleDurMs: 1000}
+	kDeint := slimEvalKey{fp: fp, encoder: "libx265", preset: "medium", deinterlace: true, sampleCount: 5, sampleDurMs: 1000}
+
+	putCachedSlimSample(kVeryfast, sk, slimSampleVal{ssim: 0.9910, bytes: 1000, dur: 1})
+	putCachedSlimSample(kMedium, sk, slimSampleVal{ssim: 0.9945, bytes: 880, dur: 1})
+	putCachedSlimSample(kDeint, sk, slimSampleVal{ssim: 0.9930, bytes: 910, dur: 1})
+
+	v1, ok1 := getCachedSlimSample(kVeryfast, sk)
+	v2, ok2 := getCachedSlimSample(kMedium, sk)
+	v3, ok3 := getCachedSlimSample(kDeint, sk)
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatalf("expected all 3 isolated cache entries to exist: %v %v %v", ok1, ok2, ok3)
+	}
+	if v1.bytes != 1000 || v2.bytes != 880 || v3.bytes != 910 {
+		t.Errorf("cache entries collided: veryfast=%+v medium=%+v deint=%+v", v1, v2, v3)
+	}
+}
+
+func TestAggregateBlackBorderBoxesConservative(t *testing.T) {
+	// 5 samples detect 1920x800 letterbox (y=140..940); 1 outlier frame has bright subtitle invading bottom bar (y=140..1076).
+	boxes := []cropDetectBox{
+		{x: 0, y: 140, right: 1920, bottom: 940, valid: true},
+		{x: 0, y: 140, right: 1920, bottom: 940, valid: true},
+		{x: 0, y: 140, right: 1920, bottom: 1076, valid: true}, // outlier subtitle in bottom bar
+		{x: 0, y: 140, right: 1920, bottom: 940, valid: true},
+		{x: 0, y: 140, right: 1920, bottom: 940, valid: true},
+		{x: 0, y: 160, right: 1920, bottom: 920, valid: true}, // darker scene must not over-crop
+	}
+	rect, detected := aggregateBlackBorderBoxes(boxes, 1920, 1080)
+	if !detected {
+		t.Fatalf("expected letterbox crop to be detected despite 1 outlier frame")
+	}
+	w, h := EffectiveCropSize(rect, VideoInfo{Width: 1920, Height: 1080})
+	if w != 1920 || h != 800 {
+		t.Errorf("got crop size %dx%d, want 1920x800 (rect=%+v)", w, h, rect)
+	}
+}
+
+func TestParseStreamBitrateFallback(t *testing.T) {
+	if v := parseStreamBitrate("128000", nil); v == nil || *v != 128000 {
+		t.Errorf("direct bit_rate failed: %v", v)
+	}
+	if v := parseStreamBitrate("", map[string]string{"BPS": "384000"}); v == nil || *v != 384000 {
+		t.Errorf("MKV BPS tag fallback failed: %v", v)
+	}
+	if v := parseStreamBitrate("N/A", map[string]string{"BPS-eng": "96000"}); v == nil || *v != 96000 {
+		t.Errorf("MKV BPS-eng tag fallback failed: %v", v)
+	}
+}
+
 func TestKeyFixesEndToEnd(t *testing.T) {
 	ffmpeg, err := Resolve("ffmpeg")
 	if err != nil {

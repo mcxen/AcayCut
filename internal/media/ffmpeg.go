@@ -173,13 +173,14 @@ func Probe(ctx context.Context, path string) (VideoInfo, error) {
 				lang = st.Tags["language"]
 				title = st.Tags["title"]
 			}
+			audioBitrate := parseStreamBitrate(st.BitRate, st.Tags)
 			audioStreams = append(audioStreams, AudioStreamInfo{
 				Index:         st.Index,
 				Codec:         st.CodecName,
 				Channels:      st.Channels,
 				ChannelLayout: st.ChannelLayout,
 				SampleRate:    sr,
-				Bitrate:       parseOptionalFloat(st.BitRate),
+				Bitrate:       audioBitrate,
 				Language:      lang,
 				Title:         title,
 			})
@@ -236,7 +237,7 @@ func Probe(ctx context.Context, path string) (VideoInfo, error) {
 		audioChannelLayout = firstAudio.ChannelLayout
 		audioSampleRate = firstAudio.SampleRate
 	}
-	vBitrate := parseOptionalFloat(vs.BitRate)
+	vBitrate := parseStreamBitrate(vs.BitRate, vs.Tags)
 	if vBitrate == nil {
 		if fmtBitrate := parseOptionalFloat(parsed.Format.BitRate); fmtBitrate != nil {
 			v := *fmtBitrate
@@ -1987,15 +1988,35 @@ func AnalyzeSlimmingWithScan(
 				return SlimmingPlan{}, err
 			}
 			if ok && verified != nil {
+				scanMu.Lock()
+				passedCRFSet[resCoarseBest.CRF] = true
+				delete(failedCRFSet, resCoarseBest.CRF)
+				scanMu.Unlock()
 				resVerified = verified
-			} else if resCoarseBest.CRF-2 >= crfs[0] {
-				fallbackCRF := resCoarseBest.CRF - 2
-				verified2, ok2, err2 := evalCRF(fallbackCRF, "medium", "verifying")
-				if err2 != nil {
-					return SlimmingPlan{}, err2
-				}
-				if ok2 && verified2 != nil {
-					resVerified = verified2
+			} else {
+				scanMu.Lock()
+				delete(passedCRFSet, resCoarseBest.CRF)
+				failedCRFSet[resCoarseBest.CRF] = true
+				scanMu.Unlock()
+				emitScan(nil)
+				if resCoarseBest.CRF-2 >= crfs[0] {
+					fallbackCRF := resCoarseBest.CRF - 2
+					verified2, ok2, err2 := evalCRF(fallbackCRF, "medium", "verifying")
+					if err2 != nil {
+						return SlimmingPlan{}, err2
+					}
+					if ok2 && verified2 != nil {
+						scanMu.Lock()
+						passedCRFSet[fallbackCRF] = true
+						delete(failedCRFSet, fallbackCRF)
+						scanMu.Unlock()
+						resVerified = verified2
+					} else {
+						scanMu.Lock()
+						failedCRFSet[fallbackCRF] = true
+						scanMu.Unlock()
+						emitScan(nil)
+					}
 				}
 			}
 			if resVerified != nil && (verifiedBest == nil || resVerified.EstimatedBytes < verifiedBest.EstimatedBytes) {
@@ -2264,9 +2285,74 @@ func runBytes(ctx context.Context, exe string, args ...string) ([]byte, error) {
 
 var cropDetectRe = regexp.MustCompile(`crop=(\d+):(\d+):(\d+):(\d+)`)
 
+type cropDetectBox struct {
+	x, y, right, bottom int
+	valid               bool
+}
+
+// aggregateBlackBorderBoxes applies an outlier-resistant conservative aggregation
+// (inspired by HandBrake Conservative mode): sort each edge from widest to tightest,
+// drop 1 extreme outlier frame when >= 4 valid samples exist (e.g. a bright subtitle,
+// logo, or flash invading black bars), and snap to even pixels.
+func aggregateBlackBorderBoxes(boxes []cropDetectBox, width, height int) (CropRect, bool) {
+	var xs, ys, rights, bottoms []int
+	for _, r := range boxes {
+		if !r.valid {
+			continue
+		}
+		xs = append(xs, r.x)
+		ys = append(ys, r.y)
+		rights = append(rights, r.right)
+		bottoms = append(bottoms, r.bottom)
+	}
+	validCount := len(xs)
+	if validCount == 0 {
+		return FullCrop(), false
+	}
+
+	sort.Ints(xs)
+	sort.Ints(ys)
+	sort.Slice(rights, func(i, j int) bool { return rights[i] > rights[j] })
+	sort.Slice(bottoms, func(i, j int) bool { return bottoms[i] > bottoms[j] })
+
+	pickIdx := 0
+	if validCount >= 4 {
+		pickIdx = 1
+	}
+
+	minX := (xs[pickIdx] / 2) * 2
+	minY := (ys[pickIdx] / 2) * 2
+	maxR := min(width, ((rights[pickIdx]+1)/2)*2)
+	maxB := min(height, ((bottoms[pickIdx]+1)/2)*2)
+	w := maxR - minX
+	h := maxB - minY
+	if w < 16 || h < 16 {
+		return FullCrop(), false
+	}
+
+	trimLeft := minX
+	trimTop := minY
+	trimRight := width - maxR
+	trimBottom := height - maxB
+	maxTrim := max(max(trimLeft, trimRight), max(trimTop, trimBottom))
+	areaRatio := float64(w*h) / float64(width*height)
+	if maxTrim < 8 || areaRatio > 0.98 {
+		return FullCrop(), false
+	}
+
+	rect := CropRect{
+		X: float64(minX) / float64(width),
+		Y: float64(minY) / float64(height),
+		W: float64(w) / float64(width),
+		H: float64(h) / float64(height),
+	}.Clamp()
+	return rect, !rect.IsFull()
+}
+
 // DetectBlackBorders samples multiple timestamps with FFmpeg's cropdetect filter and
-// takes the conservative union bounding box across samples so dark scenes do not
-// over-crop real picture content. Returns (cropRect, detected, err).
+// aggregates per-edge bounds with an outlier-resistant conservative strategy so dark
+// scenes are not over-cropped and a single frame with subtitles/logos in the bars does
+// not defeat detection. Returns (cropRect, detected, err).
 func DetectBlackBorders(ctx context.Context, videoPath string, info VideoInfo) (CropRect, bool, error) {
 	if info.Width < 32 || info.Height < 32 || info.Duration <= 0 {
 		return FullCrop(), false, nil
@@ -2286,11 +2372,7 @@ func DetectBlackBorders(ctx context.Context, videoPath string, info VideoInfo) (
 		fractions = []float64{0.10, 0.26, 0.42, 0.58, 0.74, 0.88}
 	}
 
-	type rectBox struct {
-		x, y, right, bottom int
-		valid               bool
-	}
-	results := make([]rectBox, len(fractions))
+	results := make([]cropDetectBox, len(fractions))
 	errs := make([]error, len(fractions))
 	sem := make(chan struct{}, 3)
 	var wg sync.WaitGroup
@@ -2319,7 +2401,7 @@ func DetectBlackBorders(ctx context.Context, videoPath string, info VideoInfo) (
 				return
 			}
 			matches := cropDetectRe.FindAllStringSubmatch(stderr, -1)
-			var box rectBox
+			var box cropDetectBox
 			for _, m := range matches {
 				if len(m) < 5 {
 					continue
@@ -2335,7 +2417,7 @@ func DetectBlackBorders(ctx context.Context, videoPath string, info VideoInfo) (
 					continue
 				}
 				if !box.valid {
-					box = rectBox{x: x, y: y, right: x + w, bottom: y + h, valid: true}
+					box = cropDetectBox{x: x, y: y, right: x + w, bottom: y + h, valid: true}
 				} else {
 					if x < box.x {
 						box.x = x
@@ -2359,75 +2441,25 @@ func DetectBlackBorders(ctx context.Context, videoPath string, info VideoInfo) (
 		return FullCrop(), false, ctx.Err()
 	}
 
-	var xs, ys, rights, bottoms []int
+	validCount := 0
 	var firstErr error
 	for i, r := range results {
 		if errs[i] != nil && firstErr == nil {
 			firstErr = errs[i]
 		}
-		if !r.valid {
-			continue
+		if r.valid {
+			validCount++
 		}
-		xs = append(xs, r.x)
-		ys = append(ys, r.y)
-		rights = append(rights, r.right)
-		bottoms = append(bottoms, r.bottom)
 	}
-	validCount := len(xs)
-	if validCount == 0 {
-		if firstErr != nil {
-			return FullCrop(), false, firstErr
-		}
-		return FullCrop(), false, nil
-	}
-	if len(fractions) >= 3 && validCount < 2 {
+	if validCount == 0 || (len(fractions) >= 3 && validCount < 2) {
 		if firstErr != nil {
 			return FullCrop(), false, firstErr
 		}
 		return FullCrop(), false, nil
 	}
 
-	// Conservative outlier-resistant aggregation (inspired by HandBrake Conservative mode):
-	// sort each edge from widest (most conservative) to tightest; when >= 4 valid samples
-	// exist, ignore 1 extreme outlier frame (e.g. bright subtitle/logo/flash invading bars)
-	// while still never over-cropping dark scenes or mixed-aspect sequences.
-	sort.Ints(xs)
-	sort.Ints(ys)
-	sort.Slice(rights, func(i, j int) bool { return rights[i] > rights[j] })
-	sort.Slice(bottoms, func(i, j int) bool { return bottoms[i] > bottoms[j] })
-
-	pickIdx := 0
-	if validCount >= 4 {
-		pickIdx = 1
-	}
-
-	minX := (xs[pickIdx] / 2) * 2
-	minY := (ys[pickIdx] / 2) * 2
-	maxR := min(info.Width, ((rights[pickIdx]+1)/2)*2)
-	maxB := min(info.Height, ((bottoms[pickIdx]+1)/2)*2)
-	w := maxR - minX
-	h := maxB - minY
-	if w < 16 || h < 16 {
-		return FullCrop(), false, nil
-	}
-
-	trimLeft := minX
-	trimTop := minY
-	trimRight := info.Width - maxR
-	trimBottom := info.Height - maxB
-	maxTrim := max(max(trimLeft, trimRight), max(trimTop, trimBottom))
-	areaRatio := float64(w*h) / float64(info.Width*info.Height)
-	if maxTrim < 8 || areaRatio > 0.98 {
-		return FullCrop(), false, nil
-	}
-
-	rect := CropRect{
-		X: float64(minX) / float64(info.Width),
-		Y: float64(minY) / float64(info.Height),
-		W: float64(w) / float64(info.Width),
-		H: float64(h) / float64(info.Height),
-	}.Clamp()
-	return rect, !rect.IsFull(), nil
+	rect, detected := aggregateBlackBorderBoxes(results, info.Width, info.Height)
+	return rect, detected, nil
 }
 
 func normalizeTuneForEncoder(encoder, tune string) string {
@@ -2516,6 +2548,29 @@ func parseRational(text string) float64 {
 		return 0
 	}
 	return num / den
+}
+
+func parseStreamBitrate(raw string, tags map[string]string) *float64 {
+	if v := parseOptionalFloat(raw); v != nil && *v > 0 {
+		return v
+	}
+	if len(tags) == 0 {
+		return nil
+	}
+	for _, key := range []string{"BPS", "bps"} {
+		if v := parseOptionalFloat(tags[key]); v != nil && *v > 0 {
+			return v
+		}
+	}
+	for k, val := range tags {
+		upper := strings.ToUpper(strings.TrimSpace(k))
+		if strings.HasPrefix(upper, "BPS-") {
+			if v := parseOptionalFloat(val); v != nil && *v > 0 {
+				return v
+			}
+		}
+	}
+	return nil
 }
 
 func parseOptionalFloat(text string) *float64 {

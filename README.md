@@ -39,7 +39,9 @@ AcayCut is a video-first desktop editor, cropper, compressor, and smart slimmer 
 
 ### Fast SSIM-Guided Smart Slimming
 
-![AcayCut Smart Slimming Mode](docs/screenshots/slim-mode.png)
+![AcayCut Smart Slimming Live Scan](docs/screenshots/slim-scanning.png)
+
+![AcayCut Smart Slimming Result](docs/screenshots/slim-mode.png)
 
 - **Live scan animation**: While analyzing, the preview shows the sample being evaluated with an optical scanline, viewfinder corners, live CRF / SSIM readouts, and a CRF ladder; the sample timeline marks every sampled interval on the filmstrip, pulsing while scanned, checked when it passes and crossed when it fails (static highlight when the OS requests reduced motion).
 - **Adaptive fast analysis**: Automatically picks 3, 5, or 7 short 1-second samples based on video duration, extracts raw Y4M reference clips (≤1080p) to skip lossless re-encoding, and sorts samples by visual complexity; interlaced sources are deinterlaced consistently while sampling.

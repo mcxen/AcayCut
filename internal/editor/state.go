@@ -259,6 +259,7 @@ type AppState struct {
 	lastScrubDecode  time.Time
 	lastScanFrameAt  time.Time
 	lastScanFrameTs  float64
+	slimRunSeq       uint64
 }
 
 func NewAppState(win *mygo.Window) *AppState {
@@ -633,23 +634,64 @@ func (a *AppState) ChooseOutputDialog() {
 	}()
 }
 
+func canonicalAssetPath(p string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(trimmed); err == nil {
+		return filepath.Clean(abs)
+	}
+	return filepath.Clean(trimmed)
+}
+
+func assetDisplaySubtitle(asset VideoAsset, assets []VideoAsset) string {
+	sameNameCount := 0
+	for _, item := range assets {
+		if item.Name == asset.Name {
+			sameNameCount++
+			if sameNameCount > 1 {
+				break
+			}
+		}
+	}
+	if sameNameCount > 1 && asset.Path != "" {
+		parent := filepath.Base(filepath.Dir(asset.Path))
+		if parent != "" && parent != "." && parent != string(filepath.Separator) {
+			if asset.Status != "" {
+				return parent + " · " + asset.Status
+			}
+			return parent
+		}
+	}
+	return asset.Status
+}
+
 func (a *AppState) AddVideoAssets(paths []string) {
 	if len(paths) == 0 {
 		return
 	}
-	existing := make(map[string]bool)
+	existingIDByKey := make(map[string]int)
 	for _, asset := range a.Assets.Peek() {
-		existing[asset.Path] = true
+		existingIDByKey[canonicalAssetPath(asset.Path)] = asset.ID
 	}
 	assets := append([]VideoAsset(nil), a.Assets.Peek()...)
 	tasks := append([]TaskItem(nil), a.Tasks.Peek()...)
 	var firstNew int
-	for _, path := range paths {
-		if path == "" || existing[path] {
+	var firstExisting int
+	for _, rawPath := range paths {
+		path := canonicalAssetPath(rawPath)
+		if path == "" {
 			continue
 		}
-		existing[path] = true
+		if existID, dup := existingIDByKey[path]; dup {
+			if firstExisting == 0 {
+				firstExisting = existID
+			}
+			continue
+		}
 		a.nextAssetID++
+		existingIDByKey[path] = a.nextAssetID
 		asset := VideoAsset{
 			ID:            a.nextAssetID,
 			Path:          path,
@@ -673,10 +715,19 @@ func (a *AppState) AddVideoAssets(paths []string) {
 	if len(assets) == 0 {
 		return
 	}
-	a.Assets.Set(assets)
-	a.Tasks.Set(tasks)
 	if firstNew != 0 {
+		a.Assets.Set(assets)
+		a.Tasks.Set(tasks)
 		a.ActivateAsset(firstNew)
+		return
+	}
+	if firstExisting != 0 {
+		if firstExisting != a.ActiveAssetID.Peek() {
+			a.ActivateAsset(firstExisting)
+			a.StatusText.Set("该视频已在队列中，已为你切换。")
+		} else {
+			a.StatusText.Set("该视频已在队列中。")
+		}
 	}
 }
 
@@ -745,6 +796,7 @@ func (a *AppState) RemoveAsset(id int) {
 
 func (a *AppState) clearActiveAsset() {
 	a.StopPlayback()
+	atomic.AddUint64(&a.slimRunSeq, 1)
 	a.cancelField(&a.loadCancel)
 	a.cancelField(&a.frameCancel)
 	a.cancelField(&a.filmstripCancel)
@@ -857,18 +909,19 @@ func (a *AppState) ClearCompletedTasks() {
 }
 
 func (a *AppState) LoadVideo(path string) {
-	if path == "" {
+	key := canonicalAssetPath(path)
+	if key == "" {
 		return
 	}
 	found := 0
 	for _, asset := range a.Assets.Peek() {
-		if asset.Path == path {
+		if canonicalAssetPath(asset.Path) == key {
 			found = asset.ID
 			break
 		}
 	}
 	if found == 0 {
-		a.AddVideoAssets([]string{path})
+		a.AddVideoAssets([]string{key})
 		return
 	}
 	a.ActivateAsset(found)
@@ -880,6 +933,7 @@ func (a *AppState) loadAsset(asset VideoAsset) {
 		return
 	}
 	a.StopPlayback()
+	atomic.AddUint64(&a.slimRunSeq, 1)
 	a.cancelField(&a.loadCancel)
 	a.cancelField(&a.frameCancel)
 	a.cancelField(&a.filmstripCancel)
@@ -2570,6 +2624,22 @@ func (a *AppState) refreshStartEndThumbs(start, end float64) {
 	if path == "" {
 		return
 	}
+	endThumbAt := math.Max(0, end-0.04)
+	if info := a.VideoInfo.Peek(); info != nil {
+		fps := info.FrameRate
+		if fps <= 0 {
+			fps = 25
+		}
+		margin := math.Max(0.04, 1.5/fps)
+		if info.Duration > 0 && end >= info.Duration-0.1 {
+			// Container duration can exceed the last video frame PTS (e.g. longer audio track).
+			margin = math.Max(0.08, 2.0/fps)
+		}
+		endThumbAt = math.Max(0, end-margin)
+		if endThumbAt < start {
+			endThumbAt = start
+		}
+	}
 	a.cancelField(&a.thumbCancel)
 	ctx, cancel := context.WithCancel(context.Background())
 	a.setCancel(&a.thumbCancel, cancel)
@@ -2581,7 +2651,7 @@ func (a *AppState) refreshStartEndThumbs(start, end float64) {
 			if ctx.Err() != nil {
 				return
 			}
-			eImg, _, err2 := reader.Frame(time.Duration(math.Max(0, end-0.02) * float64(time.Second)))
+			eImg, _, err2 := reader.Frame(time.Duration(endThumbAt * float64(time.Second)))
 			if ctx.Err() != nil {
 				return
 			}
@@ -2615,7 +2685,7 @@ func (a *AppState) refreshStartEndThumbs(start, end float64) {
 		}()
 		go func() {
 			defer wg.Done()
-			endData, err2 = media.ExtractPreviewJPEG(ctx, path, math.Max(0, end-0.02), 360, 204)
+			endData, err2 = media.ExtractPreviewJPEG(ctx, path, endThumbAt, 360, 204)
 		}()
 		wg.Wait()
 		if ctx.Err() != nil {
@@ -2658,10 +2728,10 @@ func (a *AppState) NearestFilmFrame(t float64) *ui.Bitmap {
 	return best.Bmp
 }
 
-func (a *AppState) beginExport(title, outDir string) context.Context {
+func (a *AppState) beginExport(taskTitle, liveTitle, outDir string) context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.setCancel(&a.exportCancel, cancel)
-	taskID := a.enqueueTask(title, a.InputPath.Peek())
+	taskID := a.enqueueTask(taskTitle, a.InputPath.Peek())
 	a.mu.Lock()
 	a.exportTaskID = taskID
 	a.exportTaskStatus = TaskRunning
@@ -2671,12 +2741,26 @@ func (a *AppState) beginExport(title, outDir string) context.Context {
 		task.Status = TaskRunning
 		task.Detail = "正在执行"
 	})
-	a.exportTitle.Set(title)
+	a.exportTitle.Set(liveTitle)
 	a.exportTarget.Set(outDir)
 	a.lastExportPath.Set("")
 	a.ExportProgress.Set(0)
 	a.ExportRunning.Set(true)
 	return ctx
+}
+
+// commitPartialFile atomically moves a temporary export file to its final destination,
+// re-checking for filename collisions right before renaming so existing files are never overwritten.
+func commitPartialFile(partialPath, preferredDest string) (string, error) {
+	finalPath := preferredDest
+	if _, err := os.Stat(finalPath); !errors.Is(err, os.ErrNotExist) {
+		finalPath = media.UniquePath(filepath.Dir(preferredDest), filepath.Base(preferredDest))
+	}
+	if err := os.Rename(partialPath, finalPath); err != nil {
+		_ = os.Remove(partialPath)
+		return "", err
+	}
+	return finalPath, nil
 }
 
 func (a *AppState) finishExport() {
@@ -2786,7 +2870,11 @@ func (a *AppState) ExportSegments() {
 	}
 
 	a.StopPlayback()
-	ctx := a.beginExport("正在准备导出", outDir)
+	taskTitle := "导出片段"
+	if mergeOut {
+		taskTitle = "合并导出"
+	}
+	ctx := a.beginExport(taskTitle, "正在准备导出", outDir)
 
 	segsCopy := append([]media.ClipSegment(nil), segs...)
 	infoCopy := *info
@@ -2940,14 +3028,15 @@ func (a *AppState) ExportSegments() {
 					})
 					return
 				}
-				if err := os.Rename(partialPath, outPath); err != nil {
-					_ = os.Remove(partialPath)
+				finalOut, renameErr := commitPartialFile(partialPath, outPath)
+				if renameErr != nil {
 					errOnce.Do(func() {
-						firstErr = err
+						firstErr = renameErr
 						cancelJobs()
 					})
 					return
 				}
+				outPath = finalOut
 				atomic.AddInt64(&doneCount, 1)
 				progMu.Lock()
 				progressPerSeg[idx] = 1
@@ -3017,12 +3106,13 @@ func (a *AppState) ExportSegments() {
 				})
 				return
 			}
-			if err := os.Rename(partialMerged, mergedOutPath); err != nil {
-				_ = os.Remove(partialMerged)
-				a.markExportTask(TaskFailed, err.Error())
-				a.post(func() { a.StatusText.Set(err.Error()) })
+			finalMerged, renameErr := commitPartialFile(partialMerged, mergedOutPath)
+			if renameErr != nil {
+				a.markExportTask(TaskFailed, renameErr.Error())
+				a.post(func() { a.StatusText.Set(renameErr.Error()) })
 				return
 			}
+			mergedOutPath = finalMerged
 			lastOut = mergedOutPath
 		}
 
@@ -3545,7 +3635,7 @@ func (a *AppState) RunCompression() {
 		outDir = filepath.Dir(path)
 	}
 
-	ctx := a.beginExport("正在压缩视频", outDir)
+	ctx := a.beginExport("压缩视频", "正在压缩视频", outDir)
 	a.CompStatus.Set("正在压缩视频…")
 	infoCopy := *info
 	if infoCopy.SourceBytes <= 0 {
@@ -3669,8 +3759,8 @@ func (a *AppState) RunCompression() {
 			return
 		}
 
-		if renameErr := os.Rename(partialPath, outPath); renameErr != nil {
-			_ = os.Remove(partialPath)
+		finalOut, renameErr := commitPartialFile(partialPath, outPath)
+		if renameErr != nil {
 			a.markExportTask(TaskFailed, renameErr.Error())
 			a.post(func() {
 				a.CompStatus.Set(renameErr.Error())
@@ -3678,6 +3768,7 @@ func (a *AppState) RunCompression() {
 			})
 			return
 		}
+		outPath = finalOut
 
 		a.markExportTask(TaskDone, "已完成")
 		a.post(func() {
@@ -3694,17 +3785,20 @@ func (a *AppState) RunCompression() {
 }
 
 func (a *AppState) InvalidateSlimPlan() {
+	atomic.AddUint64(&a.slimRunSeq, 1)
 	a.cancelField(&a.slimCancel)
 	a.cancelField(&a.slimScanFrameCancel)
 	a.SlimPlan.Set(nil)
 	a.SlimRunning.Set(false)
+	a.SlimProgress.Set(0)
 	a.SlimScan.Set(nil)
 	a.SlimScanFrame.Set(nil)
+	a.SlimStatus.Set("")
 	a.SlimAnalysis.Set("设置已更改，请重新分析。")
 }
 
-func (a *AppState) updateSlimScanPreviewFrame(path string, ts float64) {
-	if !a.SlimRunning.Peek() || a.InputPath.Peek() != path {
+func (a *AppState) updateSlimScanPreviewFrame(runSeq uint64, path string, ts float64) {
+	if atomic.LoadUint64(&a.slimRunSeq) != runSeq || !a.SlimRunning.Peek() || a.InputPath.Peek() != path {
 		return
 	}
 	if a.SlimScanFrame.Peek() == nil || math.Abs(ts-a.lastScanFrameTs) > 0.2 {
@@ -3736,7 +3830,7 @@ func (a *AppState) updateSlimScanPreviewFrame(path string, ts float64) {
 			return
 		}
 		a.post(func() {
-			if !a.SlimRunning.Peek() || a.InputPath.Peek() != path {
+			if atomic.LoadUint64(&a.slimRunSeq) != runSeq || !a.SlimRunning.Peek() || a.InputPath.Peek() != path {
 				return
 			}
 			a.SlimScanFrame.Set(bmp)
@@ -3746,9 +3840,14 @@ func (a *AppState) updateSlimScanPreviewFrame(path string, ts float64) {
 
 func (a *AppState) ToggleAnalyzeSlim() {
 	if a.SlimRunning.Peek() {
+		atomic.AddUint64(&a.slimRunSeq, 1)
 		a.cancelField(&a.slimCancel)
 		a.cancelField(&a.slimScanFrameCancel)
+		a.SlimRunning.Set(false)
+		a.SlimProgress.Set(0)
+		a.SlimScan.Set(nil)
 		a.SlimScanFrame.Set(nil)
+		a.SlimAnalysis.Set("分析已取消。")
 		return
 	}
 	path := a.InputPath.Peek()
@@ -3770,6 +3869,7 @@ func (a *AppState) ToggleAnalyzeSlim() {
 	}
 	format := strings.ToLower(a.SlimFormat.Peek())
 
+	runSeq := atomic.AddUint64(&a.slimRunSeq, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	a.setCancel(&a.slimCancel, cancel)
 	a.SlimRunning.Set(true)
@@ -3777,6 +3877,7 @@ func (a *AppState) ToggleAnalyzeSlim() {
 	a.SlimPlan.Set(nil)
 	a.SlimScan.Set(nil)
 	a.SlimScanFrame.Set(nil)
+	a.SlimStatus.Set("")
 	a.lastScanFrameAt = time.Time{}
 	a.lastScanFrameTs = -1
 	a.SlimAnalysis.Set("正在抽样分析画面并比较 SSIM 画质…")
@@ -3785,37 +3886,40 @@ func (a *AppState) ToggleAnalyzeSlim() {
 	gpuInfo := a.GPUInfo.Peek()
 	maxWorkers := parseParallelTasksLabel(a.MaxParallelTasks.Peek())
 
-	slimAudioKbps, _ := media.RecommendedAudioBitrateKbps(160, infoCopy.AudioChannels, false)
+	slimAudioKbps := slimAudioBaseBitrateKbps(infoCopy)
 	slimCopyAudio := shouldCopySlimAudio(infoCopy, format, slimAudioKbps)
 
 	go func() {
 		plan, err := media.AnalyzeSlimmingWithScan(ctx, path, infoCopy, profileIdx, encoder, slimCopyAudio, useGPU, gpuInfo, maxWorkers, func(done, total int) {
-			a.post(func() { a.SlimProgress.Set(float64(done) / math.Max(1, float64(total))) })
-		}, func(partial media.SlimmingPlan) {
 			a.post(func() {
-				if !a.SlimRunning.Peek() {
+				if atomic.LoadUint64(&a.slimRunSeq) != runSeq || !a.SlimRunning.Peek() {
 					return
 				}
-				saving := 0.0
-				if infoCopy.SourceBytes > 0 {
-					saving = 100.0 * (1.0 - float64(partial.EstimatedBytes)/float64(infoCopy.SourceBytes))
+				a.SlimProgress.Set(float64(done) / math.Max(1, float64(total)))
+			})
+		}, func(partial media.SlimmingPlan) {
+			a.post(func() {
+				if atomic.LoadUint64(&a.slimRunSeq) != runSeq || !a.SlimRunning.Peek() {
+					return
 				}
-				a.SlimAnalysis.Set(fmt.Sprintf("初步评估 CRF %d · 平均 SSIM %.4f · 预计 %s（节省 %.1f%%），正在复核导出档位…",
-					partial.CRF, partial.AverageSSIM, media.FormatBytes(partial.EstimatedBytes), saving))
+				a.SlimAnalysis.Set(formatSlimPartialSummary(partial, infoCopy.SourceBytes))
 			})
 		}, func(ev media.SlimScanEvent) {
 			a.post(func() {
-				if !a.SlimRunning.Peek() || a.InputPath.Peek() != path {
+				if atomic.LoadUint64(&a.slimRunSeq) != runSeq || !a.SlimRunning.Peek() || a.InputPath.Peek() != path {
 					return
 				}
 				evCopy := ev
 				a.SlimScan.Set(&evCopy)
 				if ev.ActiveSampleIdx >= 0 {
-					a.updateSlimScanPreviewFrame(path, ev.ActiveTimestamp)
+					a.updateSlimScanPreviewFrame(runSeq, path, ev.ActiveTimestamp)
 				}
 			})
 		})
 		a.post(func() {
+			if atomic.LoadUint64(&a.slimRunSeq) != runSeq {
+				return
+			}
 			a.SlimRunning.Set(false)
 			a.SlimProgress.Set(0)
 			a.clearCancel(&a.slimCancel)
@@ -3833,20 +3937,7 @@ func (a *AppState) ToggleAnalyzeSlim() {
 			}
 			planCopy := plan
 			a.SlimPlan.Set(&planCopy)
-			saving := 0.0
-			if infoCopy.SourceBytes > 0 {
-				saving = 100.0 * (1.0 - float64(plan.EstimatedBytes)/float64(infoCopy.SourceBytes))
-			}
-			if plan.MinimumSSIM > 0 {
-				extra := ""
-				if plan.SquarePixels {
-					extra = fmt.Sprintf(" · 输出 %d × %d 方形像素", plan.OutputWidth, plan.OutputHeight)
-				}
-				a.SlimAnalysis.Set(fmt.Sprintf("建议 CRF %d · 平均 SSIM %.4f · 最低样本 SSIM %.4f%s\n预计 %s，预计节省 %.1f%%。已按导出档位复核样本。",
-					plan.CRF, plan.AverageSSIM, plan.MinimumSSIM, extra, media.FormatBytes(plan.EstimatedBytes), saving))
-			} else {
-				a.SlimAnalysis.Set("样本没有找到满足所选保真标准的设置；分析已回退到高画质候选，暂不建议导出。")
-			}
+			a.SlimAnalysis.Set(formatSlimFinalSummary(plan, infoCopy.SourceBytes))
 		})
 	}()
 }
@@ -3890,12 +3981,12 @@ func (a *AppState) RunSlimExport() {
 		format = "mp4"
 	}
 
-	ctx := a.beginExport("正在进行视频瘦身", outDir)
+	ctx := a.beginExport("智能瘦身", "正在进行视频瘦身", outDir)
 	a.SlimStatus.Set("正在按采样建议进行瘦身…")
 	infoCopy := *info
 	planCopy := *plan
 
-	slimAudioKbps, _ := media.RecommendedAudioBitrateKbps(160, infoCopy.AudioChannels, false)
+	slimAudioKbps := slimAudioBaseBitrateKbps(infoCopy)
 	slimCopyAudio := shouldCopySlimAudio(infoCopy, format, slimAudioKbps)
 
 	go func() {
@@ -3987,10 +4078,11 @@ func (a *AppState) exportFullVideo(ctx context.Context, input, outDir, suffix st
 		_ = os.Remove(partialPath)
 		return "", 0, err
 	}
-	if err := os.Rename(partialPath, outPath); err != nil {
-		_ = os.Remove(partialPath)
+	finalOut, err := commitPartialFile(partialPath, outPath)
+	if err != nil {
 		return "", 0, err
 	}
+	outPath = finalOut
 	st, err := os.Stat(outPath)
 	if err != nil {
 		return outPath, 0, nil
@@ -4119,11 +4211,29 @@ func effectiveOutputDimensions(info media.VideoInfo, maxEdge int) (int, int) {
 	return outW, outH
 }
 
+func slimAudioBaseBitrateKbps(info media.VideoInfo) int {
+	// Multi-track exports scale per track inside media.buildAudioExportArgs from a stereo base rate.
+	if len(info.AudioStreams) > 1 {
+		return 160
+	}
+	rec, _ := media.RecommendedAudioBitrateKbps(160, info.AudioChannels, false)
+	return rec
+}
+
 func shouldCopySlimAudio(info media.VideoInfo, format string, targetAudioKbps int) bool {
 	if !info.CanCopyAudio(format) {
 		return false
 	}
 	if format == "mkv" {
+		return true
+	}
+	if len(info.AudioStreams) > 1 {
+		for _, st := range info.AudioStreams {
+			trackTarget, _ := media.RecommendedAudioBitrateKbps(160, st.Channels, false)
+			if st.Bitrate == nil || *st.Bitrate <= 0 || *st.Bitrate/1000.0 > float64(trackTarget) {
+				return false
+			}
+		}
 		return true
 	}
 	return info.AudioBitrate != nil && *info.AudioBitrate > 0 && *info.AudioBitrate/1000.0 <= float64(targetAudioKbps)
@@ -4214,6 +4324,46 @@ func formatShortNum(v float64) string {
 		s = strings.TrimRight(s, ".")
 	}
 	return s
+}
+
+func formatSlimPartialSummary(partial media.SlimmingPlan, sourceBytes int64) string {
+	saving := 0.0
+	if sourceBytes > 0 {
+		saving = 100.0 * (1.0 - float64(partial.EstimatedBytes)/float64(sourceBytes))
+	}
+	if sourceBytes > 0 && saving >= 0.1 {
+		return fmt.Sprintf("初步评估 CRF %d · 平均 SSIM %.4f · 预计 %s（节省 %.1f%%），正在复核导出档位…",
+			partial.CRF, partial.AverageSSIM, media.FormatBytes(partial.EstimatedBytes), saving)
+	}
+	return fmt.Sprintf("初步评估 CRF %d · 平均 SSIM %.4f · 预计 %s，正在复核导出档位…",
+		partial.CRF, partial.AverageSSIM, media.FormatBytes(partial.EstimatedBytes))
+}
+
+func formatSlimFinalSummary(plan media.SlimmingPlan, sourceBytes int64) string {
+	if plan.MinimumSSIM <= 0 {
+		return "样本没有找到满足所选保真标准的设置；分析已回退到高画质候选，暂不建议导出。"
+	}
+	extra := ""
+	if plan.SquarePixels {
+		extra = fmt.Sprintf(" · 输出 %d × %d 方形像素", plan.OutputWidth, plan.OutputHeight)
+	}
+	header := fmt.Sprintf("建议 CRF %d · 平均 SSIM %.4f · 最低样本 SSIM %.4f%s",
+		plan.CRF, plan.AverageSSIM, plan.MinimumSSIM, extra)
+	if sourceBytes <= 0 {
+		return fmt.Sprintf("%s\n预计 %s。已按导出档位复核样本。", header, media.FormatBytes(plan.EstimatedBytes))
+	}
+	saving := 100.0 * (1.0 - float64(plan.EstimatedBytes)/float64(sourceBytes))
+	switch {
+	case !plan.ExpectedToShrink || saving <= 0:
+		return fmt.Sprintf("%s\n预计 %s（不小于源文件，暂不建议瘦身）。已按导出档位复核样本。",
+			header, media.FormatBytes(plan.EstimatedBytes))
+	case saving < 5:
+		return fmt.Sprintf("%s\n预计 %s（仅节省 %.1f%%，不足 5%%，暂不建议瘦身）。已按导出档位复核样本。",
+			header, media.FormatBytes(plan.EstimatedBytes), saving)
+	default:
+		return fmt.Sprintf("%s\n预计 %s，预计节省 %.1f%%。已按导出档位复核样本。",
+			header, media.FormatBytes(plan.EstimatedBytes), saving)
+	}
 }
 
 func formatSaved(saved float64) string {

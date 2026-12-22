@@ -39,7 +39,9 @@ AcayCut 是一款面向 **Windows**、**macOS** 和 **Linux** 的视频优先桌
 
 ### 提速版 SSIM 智能瘦身
 
-![AcayCut 智能瘦身模式](docs/screenshots/slim-mode.png)
+![AcayCut 智能瘦身实时扫描](docs/screenshots/slim-scanning.png)
+
+![AcayCut 智能瘦身分析结果](docs/screenshots/slim-mode.png)
 
 - **实时扫描动画**：分析时预览区显示当前样本画面与光学扫描线、取景框角标、实时 CRF / SSIM 读数和 CRF 档位条；下方采样时间轴在胶片缩略图上标出每段样本区间，扫描中高亮脉动、达标打勾、未达标打叉（系统开启“减少动态效果”时改为静态高亮）。
 - **自适应快速抽样**：按视频时长自适应抽取 3 / 5 / 7 段 1 秒短样本，1080p 及以下直接提取原始 Y4M 参考流（省去无损重编码开销），并按画面复杂度排序；隔行片源在采样时同步反交错。

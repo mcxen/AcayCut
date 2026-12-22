@@ -63,7 +63,9 @@ func (a *AppState) renderQueuePanel() {
 						)
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 							ui.Text(asset.Name).Tooltip(asset.Path).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true))
-							ui.Text(asset.Status).Style(styleMutedSmall, s.SingleLine(true))
+							ui.Text(func() string {
+								return assetDisplaySubtitle(asset, a.Assets.Get())
+							}).Tooltip(asset.Path).Style(styleMutedSmall, s.SingleLine(true))
 						})
 						ui.Text(func() string {
 							if asset.Info == nil {
