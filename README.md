@@ -1,69 +1,88 @@
 # AcayCut
 
-AcayCut is a video-first desktop editor for Windows and macOS, built with Go and **MyGo Native GPU U**
+English | [简体中文](README.zh-CN.md)
 
-![截屏2026-12-22 22.55.20](assets/pasted-image-1797951373407.png)
+**Cut, crop, and compress video — in one window.**
 
-![截屏2026-12-22 22.53.45](asset/截屏2026-12-22%2022.53.45.png)
+AcayCut is a desktop video tool for Windows, macOS, and Linux. It skips the full non-linear editor timeline and focuses on the four jobs you do most: clip editing, visual cropping, compression, and smart slimming. The UI is native GPU rendering (Metal on macOS, Direct3D 11 on Windows, GTK 4 on Linux) with no WebView, and FFmpeg is bundled in every package — download, open, done.
 
-**I** (Metal on macOS, Direct3D 11 on Windows, no WebView). Its editing flow follows AvaMedia's visual clip workflow: hardware-decoded video preview with automatic FFmpeg fallback, a GPU filmstrip segment timeline, an 8-handle visual crop overlay, per-segment transform settings, multiple split strategies, fast copy, compression, and sample-based slimming. FFmpeg and FFprobe are bundled with release packages.
+![AcayCut main window](docs/screenshots/main-edit.png)
 
+## Why AcayCut
 
+- **Compression never makes files bigger.** That's a hard rule: auto presets cap encoding bitrate below the source, audio is stream-copied when compatible, and the output size is verified after export. If it didn't shrink, AcayCut retries once with tighter settings — and if it still can't beat the source, it discards the result and tells you why.
+- **Slimming does the math first.** Smart slimming samples your video, measures SSIM quality against predicted size across CRF values, and only recommends exporting when you'd save at least 5%. During analysis you can watch which segment is being scanned, with live CRF and SSIM readouts — no black-box spinner.
+- **Fast.** Repeat analysis, queue switching, and container switching hit the cache and return almost instantly. Cold-start analysis uses anchor early-rejection and batched SSIM, several times faster than brute-force trial encodes.
+- **Native and restrained.** Native title bar, window materials, menus and context menus, Kubai icons that move on hover. Light, dark, or system theme; settings apply immediately.
 
-## Editing
+## Four modes
 
-- GPU hardware-accelerated playback via `mygo/ui/video` (AVFoundation/Metal on macOS, Media Foundation/Direct3D 11 on Windows) with automatic FFmpeg frame-stream fallback for containers/codecs not natively decoded by the OS (such as MKV on macOS).
+### Edit
 
-- Drag timeline handles to trim a segment with live floating scrub thumbnail previews; zoom the filmstrip timeline (`1×–10×`), inspect side-by-side start/end frame thumbnails, refine via timecode fields, and nudge frame-by-frame.
+Drag timeline handles to cut segments, with filmstrip thumbnails and an audio waveform to find the exact frame. Up to 100 segments, each with its own crop, speed, rotation, mirror, fades, and volume. Split by count, duration, or timecodes; invert selection; merge or export separately; full undo/redo; multi-video queue with a background task list. Plain cuts use keyframe Fast Copy and finish in seconds; transforms get precise re-encoding. Exports MP4 / MOV / MKV and never overwrites your source.
 
-- Select, add, duplicate, reorder, split, and remove segments. Each segment keeps its own crop, speed, rotation, mirror, fade, and volume settings.
+### Crop
 
-- Split the current segment by equal count, segment duration, or explicit timecodes. Review the resulting boundaries before applying; at most 100 segments are allowed.
+![Visual crop](docs/screenshots/crop-mode.png)
 
-- Draw the crop region directly over the source frame with 8 draggable handles, rule-of-thirds guides, and keyboard arrow nudging (`Shift` accelerates, `Esc` cancels the active drag); choose free, original, 16:9, 4:3, 1:1, or 9:16 proportions. The interface has no pixel-coordinate entry fields.
+Drag 8 handles directly on the video frame, with rule-of-thirds guides and arrow-key nudging — no pixel coordinates to type. Free, original, 16:9, 4:3, 1:1, and 9:16 ratios, optionally synced across the queue. Auto black-bar detection samples multiple frames and fills in a draggable selection for you to confirm.
 
-- Choose Fast Copy for quick keyframe-boundary cuts, or precise encoding to apply crop, speed, transforms, and fades. Fast Copy reports when an edit requires re-encoding.
+### Compress
 
-- Export each segment as its own MP4, MOV, or MKV. Existing files and the source are never overwritten.
+![Compression](docs/screenshots/compress-mode.png)
 
-## Compression, GPU acceleration, and slimming
+High-quality, balanced, and smaller auto presets (CRF calibrated to output resolution), plus manual CRF, target bitrate, target size, and source-percentage modes. H.264 / HEVC, content tune, deinterlacing with auto-detection, max dimension, and peak FPS cap. Bitrate modes use 2-pass encoding with a turbo first pass by default.
 
-- Automatic GPU hardware acceleration probes and activates the host's native video engine at startup (**Apple VideoToolbox** on macOS; **NVIDIA NVENC**, **Intel QSV**, **AMD AMF**, or **Media Foundation** on Windows) for hardware-accelerated decoding, segment/crop export, compression, and parallel SSIM slimming analysis, with automatic CPU fallback if any stream exceeds hardware encoder limits.
+All audio tracks are stream-copied when compatible and surround layouts are never silently downmixed. MKV keeps every subtitle track; MP4/MOV keep text soft subtitles; chapters and metadata are preserved. HDR is tone-mapped to SDR automatically. GPU encoding is probed automatically (VideoToolbox / NVENC / QSV / AMF / VA-API) with CPU fallback.
 
-- Cropped segment exports automatically match the source video's bitrate.
+### Smart Slimming
 
-- Compression offers high-quality, balanced, and smaller presets, plus manual CRF, video bitrate, target size, and source-size percentage modes. Choose H.264 or HEVC, output container, maximum frame size, frame-rate cap, and whether to keep audio.
+![Slimming scan in progress](docs/screenshots/slim-scanning.png)
 
-- HDR HLG and PQ sources are tone-mapped to SDR during re-encoding. Dolby Vision Profile 5 and unrecognized Dolby Vision base layers are rejected with a reason.
+![Slimming result](docs/screenshots/slim-mode.png)
 
-- Slimming encodes seven evenly spaced real samples in parallel at candidate quality levels, compares them with SSIM, and also considers a square-pixel size candidate for non-square-pixel video. It estimates the full output and offers the smallest candidate that meets the selected quality floor. The app exports only when the estimate predicts at least a 5% reduction; it checks the actual output and deletes it if the reduction falls short.
+Samples 3, 5, or 7 segments depending on duration and measures real SSIM to find the smallest size that still meets your quality bar. The scan is visible: sample intervals marked on the timeline, checked when they pass, crossed when they don't. Reference cache lives in your user cache directory, capped at 512 MB, off the system temp disk.
 
-## Build
+### Settings
 
-Install Go (see `go.mod`, toolchain auto-downloads if needed), then run:
+![Settings window](docs/screenshots/settings-window.png)
+
+Header gear icon or `Cmd/Ctrl+,`: theme, default output folder, default format, default compression preset and encoder, GPU toggle, parallel workers, update policy. Signed auto-updates built in, with a mirror-first route on Chinese locales and automatic GitHub fallback.
+
+## Download
+
+[GitHub Releases](https://github.com/mcxen/AcayCut/releases/latest) (each release also lists mirror links)
+
+| Platform | Package | Notes |
+|---|---|---|
+| Windows x64 | `acaycut-setup-<version>-amd64.exe` | Unsigned; choose "More info › Run anyway" in SmartScreen |
+| macOS Apple Silicon | `acaycut-<version>-arm64.dmg` | macOS 15+; right-click › Open on first launch |
+| Linux x64 | deb / rpm / tar.gz | Requires GTK 4.14+, see below |
+
+Linux one-line install (user-local, no root, supports in-app updates):
+
+```sh
+curl -fsSL https://github.com/mcxen/AcayCut/releases/latest/download/install.sh | sh
+```
+
+Or use a system package: `sudo apt install ./acaycut_<version>_amd64.deb`, `sudo dnf install ./acaycut-<version>-1.x86_64.rpm`, or download the PKGBUILD on Arch and run `makepkg -si`.
+
+If macOS blocks the first launch:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/AcayCut.app
+```
+
+## Build from source
 
 ```sh
 go run -tags mygo_nowebview .
 ```
 
-Build a release binary without WebView overhead:
+Local development needs FFmpeg 9+ and FFprobe on `PATH`; release packages bundle them (9.0.2 on Windows/macOS, SHA-256-verified static 9.1 on Linux). See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for licenses.
 
-```sh
-# macOS (Metal GPU)
-go build -tags mygo_nowebview -ldflags "-s -w" -o build/AcayCut .
-
-# Windows x64 (Direct3D 11 GPU, pure Go cross-compile, no CGO)
-GOOS=windows GOARCH=amd64 go build -tags mygo_nowebview -ldflags "-s -w -H=windowsgui" -o build/AcayCut.exe .
-```
-
-The macOS release package requires macOS 15 or later.
-
-For local development, install FFmpeg 9 on `PATH`. Release packages carry the matching FFmpeg 9.0.2 LGPL/GPL build from AcayCut's [media runtime release](https://github.com/mcxen/AcayCut/releases/tag/media-v9.0.2). The package archive, license notices, and corresponding source archives are linked from each AcayCut release.
-
-## Release
-
-Update `AcayCutVersion` in `Directory.Build.props` and `version` in `mygo.json`, commit the change, and push a matching `v<version>` tag. GitHub Actions builds a native GPU Windows x64 package and a macOS Apple Silicon DMG, bundles FFmpeg/FFprobe, and publishes both files as release assets.
+Releasing: bump the version in `Directory.Build.props`, `mygo.json`, and `CHANGELOG.md`, then push a matching `v<version>` tag. GitHub Actions builds all three platform packages.
 
 ## License
 
-AcayCut is licensed under the GNU Affero General Public License v3.0 or later. See [LICENSE](LICENSE). Bundled FFmpeg builds and third-party dependencies have their own licenses; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and the source links in the release notes.
+AGPL-3.0-or-later. See [LICENSE](LICENSE).

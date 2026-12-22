@@ -74,40 +74,69 @@ type editSnapshot struct {
 	InvertSelection bool
 }
 
+type cachedAssetMedia struct {
+	size          int64
+	modTimeNano   int64
+	lastUsed      time.Time
+	fallbackFrame *ui.Bitmap
+	filmstrip     []FilmFrame
+	waveform      []float32
+	keyframes     []float64
+}
+
 type CompressionSettings struct {
-	Mode            string
-	Quality         int
-	VideoBitrate    *float64
-	MaxVideoBitrate *float64
-	MaxEdge         int
-	MaxFPS          float64
-	AudioBitrate    int
-	Encoder         string
-	Preset          string
-	IncludeAudio    bool
-	Format          string
-	EstimatedBytes  *int64
-	MaxEstBytes     *int64
-	Warning         string
+	Quality            int
+	VideoBitrate       *float64
+	MaxVideoBitrate    *float64
+	MaxEdge            int
+	MaxFPS             float64
+	AudioBitrate       int
+	AudioChannels      int
+	EffectiveAudioKbps float64
+	CopyAudio          bool
+	AudioSummary       string
+	PreserveSubtitles  bool
+	SubtitleSummary    string
+	Encoder            string
+	Preset             string
+	Tune               string
+	Deinterlace        string
+	TwoPass            bool
+	IncludeAudio       bool
+	Format             string
+	EstimatedBytes     *int64
+	EstimatedMaxBytes  *int64
+	SourceWarning      string
 }
 
 type AppState struct {
 	win         *mygo.Window
 	settingsWin *mygo.Window
 	ctx         *ui.Context
-	userSetGPU  bool
 
 	Mode            *ui.Signal[Mode]
+	ModeIdx         *ui.Signal[int]
 	InputPath       *ui.Signal[string]
 	OutputDirectory *ui.Signal[string]
 	VideoInfo       *ui.Signal[*media.VideoInfo]
 	StatusText      *ui.Signal[string]
 	FileDragOver    *ui.Signal[bool]
-	WindowMaximized *ui.Signal[bool]
 	GPUInfo         *ui.Signal[media.GPUInfo]
 	UseGPU          *ui.Signal[bool]
 	UpdateAvailable *ui.Signal[string]
 	UpdateSource    *ui.Signal[string]
+
+	ThemeSetting        *ui.Signal[string]
+	DefaultOutputDir    *ui.Signal[string]
+	DefaultExportFormat *ui.Signal[string]
+	DefaultCompPreset   *ui.Signal[string]
+	DefaultEncoder      *ui.Signal[string]
+	HardwareAccelPref   *ui.Signal[bool]
+	MaxParallelTasks    *ui.Signal[string]
+	AutoUpdateChecks    *ui.Signal[bool]
+	AutoUpdateDownloads *ui.Signal[bool]
+	UpdateSourceLabel   *ui.Signal[string]
+	SettingsStatus      *ui.Signal[string]
 
 	NativePlayer      *ui.Signal[*ui.VideoPlayer]
 	UseNativePlayer   *ui.Signal[bool]
@@ -133,6 +162,7 @@ type AppState struct {
 	TimelineScroll *ui.Signal[float64]
 	CropAspectIdx  *ui.Signal[int]
 	CropVersion    *ui.Signal[int]
+	DetectingCrop  *ui.Signal[bool]
 
 	Segments         *ui.Signal[[]media.ClipSegment]
 	SelectedID       *ui.Signal[int]
@@ -174,40 +204,36 @@ type AppState struct {
 	ExportFormat  *ui.Signal[string]
 	ExportQuality *ui.Signal[string]
 
-	CompMode      *ui.Signal[string]
-	CompValue     *ui.Signal[string]
-	CompCodec     *ui.Signal[string]
-	CompMaxEdge   *ui.Signal[string]
-	CompMaxFPS    *ui.Signal[string]
-	CompAudioRate *ui.Signal[string]
-	CompFormat    *ui.Signal[string]
-	CompKeepAudio *ui.Signal[bool]
-	CompEstimate  *ui.Signal[string]
-	CompWarning   *ui.Signal[string]
-	CompStatus    *ui.Signal[string]
+	CompMode          *ui.Signal[string]
+	CompValue         *ui.Signal[string]
+	CompCodec         *ui.Signal[string]
+	CompTune          *ui.Signal[string]
+	CompDeinterlace   *ui.Signal[string]
+	CompTwoPass       *ui.Signal[bool]
+	CompMaxEdge       *ui.Signal[string]
+	CompMaxFPS        *ui.Signal[string]
+	CompAudioRate     *ui.Signal[string]
+	CompAudioMixdown  *ui.Signal[string]
+	CompFormat        *ui.Signal[string]
+	CompKeepAudio     *ui.Signal[bool]
+	CompKeepSubtitles *ui.Signal[bool]
+	CompValid         *ui.Signal[bool]
+	CompEstimate      *ui.Signal[string]
+	CompStatus        *ui.Signal[string]
 
-	SettingsTab                  *ui.Signal[string]
-	SettingsTheme                *ui.Signal[string]
-	SettingsDefaultOutputDir     *ui.Signal[string]
-	SettingsDefaultExportMode    *ui.Signal[string]
-	SettingsDefaultExportFormat  *ui.Signal[string]
-	SettingsDefaultExportQuality *ui.Signal[string]
-	SettingsDefaultCompMode      *ui.Signal[string]
-	SettingsDefaultCompCodec     *ui.Signal[string]
-	SettingsDefaultSlimCodec     *ui.Signal[string]
-	SettingsPreventSizeIncrease  *ui.Signal[bool]
-	SettingsParallelExports      *ui.Signal[string]
-	SettingsAutoUpdate           *ui.Signal[bool]
-	SettingsUpdateSource         *ui.Signal[string]
-
-	SlimProfile  *ui.Signal[string]
-	SlimCodec    *ui.Signal[string]
-	SlimFormat   *ui.Signal[string]
-	SlimAnalysis *ui.Signal[string]
-	SlimStatus   *ui.Signal[string]
-	SlimPlan     *ui.Signal[*media.SlimmingPlan]
-	SlimRunning  *ui.Signal[bool]
-	SlimProgress *ui.Signal[float64]
+	SlimProfile      *ui.Signal[string]
+	SlimCodec        *ui.Signal[string]
+	SlimFormat       *ui.Signal[string]
+	SlimAnalysis     *ui.Signal[string]
+	SlimStatus       *ui.Signal[string]
+	SlimPlan         *ui.Signal[*media.SlimmingPlan]
+	SlimRunning      *ui.Signal[bool]
+	SlimProgress     *ui.Signal[float64]
+	SlimScan         *ui.Signal[*media.SlimScanEvent]
+	SlimScanFrame    *ui.Signal[*ui.Bitmap]
+	SlimConfirmOpen  *ui.Signal[bool]
+	SlimConfirmTitle *ui.Signal[string]
+	SlimConfirmBody  *ui.Signal[string]
 
 	ExportRunning    *ui.Signal[bool]
 	ExportProgress   *ui.Signal[float64]
@@ -226,44 +252,61 @@ type AppState struct {
 	playCancel          context.CancelFunc
 	exportCancel        context.CancelFunc
 	slimCancel          context.CancelFunc
+	slimScanFrameCancel context.CancelFunc
+	cropDetectCancel    context.CancelFunc
 	tickCancel          func()
 	thumbDebounceCancel func()
+
+	mediaCache       map[string]*cachedAssetMedia
+	editMediaForPath string
+	lastScrubDecode  time.Time
+	lastScanFrameAt  time.Time
+	lastScanFrameTs  float64
+	slimRunSeq       uint64
 }
 
 func NewAppState(win *mygo.Window) *AppState {
-	cfg := LoadSettings()
-	ApplyThemeKey(cfg.Theme)
+	cfg := LoadAppSettings()
+	ApplyThemeSetting(cfg.Theme)
 
 	initExportFormat := "MP4"
-	if cfg.DefaultExportFormat != "跟随源文件" {
-		initExportFormat = cfg.DefaultExportFormat
+	initCompFormat := "MP4"
+	initSlimFormat := "MP4"
+	if cfg.DefaultExportFormat != "" {
+		lbl := defaultFormatLabel(cfg.DefaultExportFormat)
+		initExportFormat = lbl
+		initCompFormat = lbl
+		if lbl == "MP4" || lbl == "MKV" {
+			initSlimFormat = lbl
+		}
 	}
-	initUseGPU := false
-	userSetGPU := false
-	if cfg.UseGPU != nil {
-		initUseGPU = *cfg.UseGPU
-		userSetGPU = true
-	}
-	initUpdateSource := appupdater.LoadSource()
-	initAutoUpdate := true
-	if mygo.Updater.Enabled() {
-		initAutoUpdate = updater.AutomaticChecks()
-	}
+	updateSource := appupdater.LoadSource()
 
 	a := &AppState{
 		win:             win,
-		userSetGPU:      userSetGPU,
 		Mode:            ui.NewSignal(ModeEdit),
+		ModeIdx:         ui.NewSignal(0),
 		InputPath:       ui.NewSignal(""),
 		OutputDirectory: ui.NewSignal(cfg.DefaultOutputDir),
 		VideoInfo:       ui.NewSignalFunc[*media.VideoInfo](nil, nil),
 		StatusText:      ui.NewSignal(""),
 		FileDragOver:    ui.NewSignal(false),
-		WindowMaximized: ui.NewSignal(false),
 		GPUInfo:         ui.NewSignal(media.GPUInfo{Backend: media.GPUNone, Name: "CPU"}),
-		UseGPU:          ui.NewSignal(initUseGPU),
+		UseGPU:          ui.NewSignal(false),
 		UpdateAvailable: ui.NewSignal(updater.AvailableVersion()),
-		UpdateSource:    ui.NewSignal(initUpdateSource),
+		UpdateSource:    ui.NewSignal(updateSource),
+
+		ThemeSetting:        ui.NewSignal(themeLabel(cfg.Theme)),
+		DefaultOutputDir:    ui.NewSignal(cfg.DefaultOutputDir),
+		DefaultExportFormat: ui.NewSignal(defaultFormatLabel(cfg.DefaultExportFormat)),
+		DefaultCompPreset:   ui.NewSignal(compPresetLabel(cfg.DefaultCompPreset)),
+		DefaultEncoder:      ui.NewSignal(encoderLabel(cfg.DefaultEncoder)),
+		HardwareAccelPref:   ui.NewSignal(cfg.HardwareAccelEnabled()),
+		MaxParallelTasks:    ui.NewSignal(parallelTasksLabel(cfg.MaxParallelTasks)),
+		AutoUpdateChecks:    ui.NewSignal(updater.AutomaticChecks()),
+		AutoUpdateDownloads: ui.NewSignal(updater.AutomaticDownloads()),
+		UpdateSourceLabel:   ui.NewSignal(appupdater.SourceName(updateSource)),
+		SettingsStatus:      ui.NewSignal("所有更改自动保存并即时生效"),
 
 		NativePlayer:      ui.NewSignalFunc[*ui.VideoPlayer](nil, nil),
 		UseNativePlayer:   ui.NewSignal(false),
@@ -283,12 +326,13 @@ func NewAppState(win *mygo.Window) *AppState {
 		ActiveAssetID:   ui.NewSignal(0),
 		QueueSelectedID: ui.NewSignal(0),
 		Tasks:           ui.NewSignalFunc([]TaskItem(nil), nil),
-		SharedCrop:      ui.NewSignal(cfg.SharedCrop),
+		SharedCrop:      ui.NewSignal(true),
 
 		TimelineZoom:   ui.NewSignal(1.0),
 		TimelineScroll: ui.NewSignal(0.0),
 		CropAspectIdx:  ui.NewSignal(0),
 		CropVersion:    ui.NewSignal(0),
+		DetectingCrop:  ui.NewSignal(false),
 
 		Segments:        ui.NewSignalFunc([]media.ClipSegment(nil), nil),
 		SelectedID:      ui.NewSignal(0),
@@ -310,45 +354,41 @@ func NewAppState(win *mygo.Window) *AppState {
 		SplitPreview: ui.NewSignal(""),
 		PendingSplit: ui.NewSignalFunc([]media.TimeRange(nil), nil),
 
-		ExportMode:    ui.NewSignal(cfg.DefaultExportMode),
+		ExportMode:    ui.NewSignal("快速复制"),
 		ExportLayout:  ui.NewSignal("分别导出"),
 		ExportFormat:  ui.NewSignal(initExportFormat),
-		ExportQuality: ui.NewSignal(cfg.DefaultExportQuality),
+		ExportQuality: ui.NewSignal("均衡"),
 
-		CompMode:      ui.NewSignal(cfg.DefaultCompMode),
-		CompValue:     ui.NewSignal(""),
-		CompCodec:     ui.NewSignal(cfg.DefaultCompCodec),
-		CompMaxEdge:   ui.NewSignal("保持原尺寸"),
-		CompMaxFPS:    ui.NewSignal("保持源帧率"),
-		CompAudioRate: ui.NewSignal("128 kbps"),
-		CompFormat:    ui.NewSignal(initExportFormat),
-		CompKeepAudio: ui.NewSignal(true),
-		CompEstimate:  ui.NewSignal(""),
-		CompWarning:   ui.NewSignal(""),
-		CompStatus:    ui.NewSignal(""),
+		CompMode:          ui.NewSignal(compPresetLabel(cfg.DefaultCompPreset)),
+		CompValue:         ui.NewSignal(""),
+		CompCodec:         ui.NewSignal(encoderLabel(cfg.DefaultEncoder)),
+		CompTune:          ui.NewSignal("默认"),
+		CompDeinterlace:   ui.NewSignal("自动"),
+		CompTwoPass:       ui.NewSignal(true),
+		CompMaxEdge:       ui.NewSignal("保持原尺寸"),
+		CompMaxFPS:        ui.NewSignal("保持源帧率"),
+		CompAudioRate:     ui.NewSignal("128 kbps"),
+		CompAudioMixdown:  ui.NewSignal("保持原声道"),
+		CompFormat:        ui.NewSignal(initCompFormat),
+		CompKeepAudio:     ui.NewSignal(true),
+		CompKeepSubtitles: ui.NewSignal(true),
+		CompValid:         ui.NewSignal(true),
+		CompEstimate:      ui.NewSignal(""),
+		CompStatus:        ui.NewSignal(""),
 
-		SettingsTab:                  ui.NewSignal("general"),
-		SettingsTheme:                ui.NewSignal(themeKeyToLabel(cfg.Theme)),
-		SettingsDefaultOutputDir:     ui.NewSignal(cfg.DefaultOutputDir),
-		SettingsDefaultExportMode:    ui.NewSignal(cfg.DefaultExportMode),
-		SettingsDefaultExportFormat:  ui.NewSignal(cfg.DefaultExportFormat),
-		SettingsDefaultExportQuality: ui.NewSignal(cfg.DefaultExportQuality),
-		SettingsDefaultCompMode:      ui.NewSignal(cfg.DefaultCompMode),
-		SettingsDefaultCompCodec:     ui.NewSignal(cfg.DefaultCompCodec),
-		SettingsDefaultSlimCodec:     ui.NewSignal(cfg.DefaultSlimCodec),
-		SettingsPreventSizeIncrease:  ui.NewSignal(cfg.PreventSizeIncrease),
-		SettingsParallelExports:      ui.NewSignal(parallelToLabel(cfg.MaxParallelExports)),
-		SettingsAutoUpdate:           ui.NewSignal(initAutoUpdate),
-		SettingsUpdateSource:         ui.NewSignal(updateSourceChoiceToLabel(initUpdateSource)),
-
-		SlimProfile:  ui.NewSignal("均衡"),
-		SlimCodec:    ui.NewSignal(cfg.DefaultSlimCodec),
-		SlimFormat:   ui.NewSignal("MP4"),
-		SlimAnalysis: ui.NewSignal(""),
-		SlimStatus:   ui.NewSignal(""),
-		SlimPlan:     ui.NewSignalFunc[*media.SlimmingPlan](nil, nil),
-		SlimRunning:  ui.NewSignal(false),
-		SlimProgress: ui.NewSignal(0.0),
+		SlimProfile:      ui.NewSignal("均衡"),
+		SlimCodec:        ui.NewSignal("HEVC / H.265"),
+		SlimFormat:       ui.NewSignal(initSlimFormat),
+		SlimAnalysis:     ui.NewSignal(""),
+		SlimStatus:       ui.NewSignal(""),
+		SlimPlan:         ui.NewSignalFunc[*media.SlimmingPlan](nil, nil),
+		SlimRunning:      ui.NewSignal(false),
+		SlimProgress:     ui.NewSignal(0.0),
+		SlimScan:         ui.NewSignalFunc[*media.SlimScanEvent](nil, nil),
+		SlimScanFrame:    ui.NewSignalFunc[*ui.Bitmap](nil, nil),
+		SlimConfirmOpen:  ui.NewSignal(false),
+		SlimConfirmTitle: ui.NewSignal(""),
+		SlimConfirmBody:  ui.NewSignal(""),
 
 		ExportRunning:    ui.NewSignal(false),
 		ExportProgress:   ui.NewSignal(0.0),
@@ -356,112 +396,56 @@ func NewAppState(win *mygo.Window) *AppState {
 		exportTarget:     ui.NewSignal(""),
 		exportCancelling: ui.NewSignal(false),
 		lastExportPath:   ui.NewSignal(""),
+		mediaCache:       make(map[string]*cachedAssetMedia),
 	}
-	a.OnCompressionModeChanged()
+	// Resolve the scratch root early so stale leftovers from crashed sessions are pruned.
+	go media.WorkDirRoot()
 	return a
-}
-
-func (a *AppState) UpdateTooltipText() string {
-	ver := appupdater.VersionString()
-	if !mygo.Updater.Enabled() {
-		return fmt.Sprintf("检查更新（当前版本 %s · 此版本不支持自动更新：开发版或由包管理器安装）", ver)
-	}
-	if next := a.UpdateAvailable.Get(); next != "" {
-		return fmt.Sprintf("发现新版本 %s（当前版本 %s · 点击打开更新菜单）", next, ver)
-	}
-	if t := updater.LastCheck(); !t.IsZero() {
-		return fmt.Sprintf("检查更新（当前版本 %s · 上次检查 %s）", ver, t.Local().Format("01-02 15:04"))
-	}
-	return fmt.Sprintf("检查更新（当前版本 %s）", ver)
-}
-
-func (a *AppState) OpenUpdateMenu() {
-	if a.win == nil {
-		updater.CheckForUpdates()
-		return
-	}
-	statusLabel := fmt.Sprintf("当前版本 %s", appupdater.VersionString())
-	if !mygo.Updater.Enabled() {
-		statusLabel += "（开发版/包管理器安装，无法自动更新）"
-	} else if next := updater.AvailableVersion(); next != "" {
-		statusLabel += fmt.Sprintf(" · 有新版本 %s", next)
-	} else if t := updater.LastCheck(); !t.IsZero() {
-		statusLabel += fmt.Sprintf(" · 上次检查 %s", t.Local().Format("01-02 15:04"))
-	}
-
-	items := []*mygo.MenuItem{
-		{
-			Label: "检查更新…",
-			Click: func(*mygo.MenuItem, *mygo.Window) {
-				updater.CheckForUpdates()
-			},
-		},
-	}
-	if mygo.Updater.Enabled() {
-		currentSource := a.UpdateSource.Peek()
-		sourceItems := make([]*mygo.MenuItem, 0, len(appupdater.SourceChoices))
-		for _, choice := range appupdater.SourceChoices {
-			c := choice
-			sourceItems = append(sourceItems, &mygo.MenuItem{
-				Label:   appupdater.SourceName(c),
-				Type:    mygo.MenuItemRadio,
-				Checked: c == currentSource,
-				Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.UpdateSource.Set(c)
-					a.SettingsUpdateSource.Set(updateSourceChoiceToLabel(c))
-					_ = appupdater.SaveSource(c)
-					appupdater.ApplySource(c)
-				},
-			})
-		}
-		items = append(items,
-			mygo.Separator(),
-			&mygo.MenuItem{
-				Label:   "每天自动检查更新",
-				Type:    mygo.MenuItemCheckbox,
-				Checked: updater.AutomaticChecks(),
-				Click: func(item *mygo.MenuItem, _ *mygo.Window) {
-					updater.SetAutomaticChecks(item.Checked)
-					a.SettingsAutoUpdate.Set(item.Checked)
-				},
-			},
-			&mygo.MenuItem{
-				Label:   "更新来源",
-				Submenu: sourceItems,
-			},
-		)
-	}
-	items = append(items,
-		mygo.Separator(),
-		&mygo.MenuItem{Label: statusLabel, Disabled: true},
-	)
-	mygo.NewMenu(items).Popup(a.win)
 }
 
 func (a *AppState) AttachContext(c *ui.Context) {
 	a.ctx = c
-	var offMax, offUnmax, offUpdate func()
-	if a.win != nil {
-		a.post(func() { a.WindowMaximized.Set(a.win.IsMaximized()) })
-		offMax = a.win.OnMaximize(func() { a.post(func() { a.WindowMaximized.Set(true) }) })
-		offUnmax = a.win.OnUnmaximize(func() { a.post(func() { a.WindowMaximized.Set(false) }) })
-	}
-	offUpdate = updater.OnChange(func() {
+	offUpdate := updater.OnChange(func() {
 		a.post(func() {
 			a.UpdateAvailable.Set(updater.AvailableVersion())
+			a.AutoUpdateChecks.Set(updater.AutomaticChecks())
+			a.AutoUpdateDownloads.Set(updater.AutomaticDownloads())
 		})
 	})
 	ui.OnCleanup(func() {
-		if offMax != nil {
-			offMax()
-		}
-		if offUnmax != nil {
-			offUnmax()
-		}
 		if offUpdate != nil {
 			offUpdate()
 		}
+		if a.win != nil {
+			a.win.SetProgressBar(mygo.ProgressBar{})
+		}
 		a.Dispose()
+	})
+
+	ui.Effect(func() {
+		exporting := a.ExportRunning.Get()
+		expProg := a.ExportProgress.Get()
+		slimming := a.SlimRunning.Get()
+		slimProg := a.SlimProgress.Get()
+		if a.win == nil {
+			return
+		}
+		switch {
+		case exporting:
+			if expProg <= 0.001 {
+				a.win.SetProgressBar(mygo.ProgressBar{State: mygo.ProgressIndeterminate})
+			} else {
+				a.win.SetProgressBar(mygo.ProgressBar{Value: expProg})
+			}
+		case slimming:
+			if slimProg <= 0.001 {
+				a.win.SetProgressBar(mygo.ProgressBar{State: mygo.ProgressIndeterminate})
+			} else {
+				a.win.SetProgressBar(mygo.ProgressBar{Value: slimProg})
+			}
+		default:
+			a.win.SetProgressBar(mygo.ProgressBar{})
+		}
 	})
 
 	ui.Watch(func() error {
@@ -484,12 +468,7 @@ func (a *AppState) AttachContext(c *ui.Context) {
 		detected := media.DetectGPU(ctx)
 		a.post(func() {
 			a.GPUInfo.Set(detected)
-			if !detected.Available() {
-				a.UseGPU.Set(false)
-			} else if !a.userSetGPU {
-				a.UseGPU.Set(true)
-			}
-			a.UpdateCompressionEstimate()
+			a.UseGPU.Set(detected.Available() && a.HardwareAccelPref.Peek())
 		})
 	}()
 }
@@ -498,47 +477,59 @@ func (a *AppState) ToggleGPU() {
 	if !a.GPUInfo.Peek().Available() {
 		return
 	}
-	a.UseGPU.Set(!a.UseGPU.Peek())
-	a.userSetGPU = true
-	a.SaveCurrentSettings()
-	if a.SlimPlan.Peek() != nil {
+	next := !a.UseGPU.Peek()
+	a.UseGPU.Set(next)
+	a.HardwareAccelPref.Set(next)
+	a.persistSettings()
+	if a.SlimPlan.Peek() != nil || a.SlimRunning.Peek() {
 		a.InvalidateSlimPlan()
 	}
-	a.UpdateCompressionEstimate()
 }
 
-func (a *AppState) MinimizeWindow() {
-	if a.win != nil {
-		a.win.Minimize()
-	}
-}
-
-func (a *AppState) ToggleMaximizeWindow() {
-	if a.win == nil {
+func (a *AppState) RevealPath(path string) {
+	if path == "" {
 		return
 	}
-	if a.win.IsMaximized() {
-		a.win.Unmaximize()
-		a.WindowMaximized.Set(false)
-	} else {
-		a.win.Maximize()
-		a.WindowMaximized.Set(true)
-	}
+	go func() {
+		if err := mygo.Shell.RevealItem(path); err != nil {
+			a.post(func() {
+				a.StatusText.Set("无法定位文件：" + err.Error())
+			})
+		}
+	}()
 }
 
-func (a *AppState) CloseWindow() {
-	if a.win != nil {
-		a.win.Close()
+func (a *AppState) TriggerPrimaryExport() {
+	if a.VideoInfo.Peek() == nil || a.ExportRunning.Peek() {
+		return
+	}
+	switch a.Mode.Peek() {
+	case ModeEdit, ModeCrop:
+		if len(a.EffectiveExportSegments()) > 0 {
+			a.ExportSegments()
+		}
+	case ModeCompress:
+		if a.CompValid.Peek() {
+			a.RunCompression()
+		}
+	case ModeSlim:
+		if a.CanExportSlim() {
+			a.RunSlimExport()
+		} else if a.VideoInfo.Peek() != nil && !a.SlimRunning.Peek() && a.SlimPlan.Peek() == nil {
+			msg := "请先点击“分析画面与体积”完成分析后再导出。"
+			a.SlimStatus.Set(msg)
+			a.StatusText.Set(msg)
+		}
 	}
 }
 
 func (a *AppState) Dispose() {
-	a.CloseSettingsWindow()
 	a.stopAllWorkers()
 	if p := a.NativePlayer.Peek(); p != nil {
 		p.Close()
 		a.NativePlayer.Set(nil)
 	}
+	media.CleanupCaches()
 }
 
 func (a *AppState) stopAllWorkers() {
@@ -550,7 +541,7 @@ func (a *AppState) stopAllWorkers() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, fn := range []*context.CancelFunc{
-		&a.loadCancel, &a.frameCancel, &a.filmstripCancel, &a.waveformCancel, &a.keyframeCancel, &a.thumbCancel, &a.exportCancel, &a.slimCancel,
+		&a.loadCancel, &a.frameCancel, &a.filmstripCancel, &a.waveformCancel, &a.keyframeCancel, &a.thumbCancel, &a.exportCancel, &a.slimCancel, &a.slimScanFrameCancel, &a.cropDetectCancel,
 	} {
 		if *fn != nil {
 			(*fn)()
@@ -602,23 +593,64 @@ func (a *AppState) ChooseOutputDialog() {
 	}()
 }
 
+func canonicalAssetPath(p string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(trimmed); err == nil {
+		return filepath.Clean(abs)
+	}
+	return filepath.Clean(trimmed)
+}
+
+func assetDisplaySubtitle(asset VideoAsset, assets []VideoAsset) string {
+	sameNameCount := 0
+	for _, item := range assets {
+		if item.Name == asset.Name {
+			sameNameCount++
+			if sameNameCount > 1 {
+				break
+			}
+		}
+	}
+	if sameNameCount > 1 && asset.Path != "" {
+		parent := filepath.Base(filepath.Dir(asset.Path))
+		if parent != "" && parent != "." && parent != string(filepath.Separator) {
+			if asset.Status != "" {
+				return parent + " · " + asset.Status
+			}
+			return parent
+		}
+	}
+	return asset.Status
+}
+
 func (a *AppState) AddVideoAssets(paths []string) {
 	if len(paths) == 0 {
 		return
 	}
-	existing := make(map[string]bool)
+	existingIDByKey := make(map[string]int)
 	for _, asset := range a.Assets.Peek() {
-		existing[asset.Path] = true
+		existingIDByKey[canonicalAssetPath(asset.Path)] = asset.ID
 	}
 	assets := append([]VideoAsset(nil), a.Assets.Peek()...)
 	tasks := append([]TaskItem(nil), a.Tasks.Peek()...)
 	var firstNew int
-	for _, path := range paths {
-		if path == "" || existing[path] {
+	var firstExisting int
+	for _, rawPath := range paths {
+		path := canonicalAssetPath(rawPath)
+		if path == "" {
 			continue
 		}
-		existing[path] = true
+		if existID, dup := existingIDByKey[path]; dup {
+			if firstExisting == 0 {
+				firstExisting = existID
+			}
+			continue
+		}
 		a.nextAssetID++
+		existingIDByKey[path] = a.nextAssetID
 		asset := VideoAsset{
 			ID:            a.nextAssetID,
 			Path:          path,
@@ -642,15 +674,29 @@ func (a *AppState) AddVideoAssets(paths []string) {
 	if len(assets) == 0 {
 		return
 	}
-	a.Assets.Set(assets)
-	a.Tasks.Set(tasks)
 	if firstNew != 0 {
+		a.Assets.Set(assets)
+		a.Tasks.Set(tasks)
 		a.ActivateAsset(firstNew)
+		return
+	}
+	if firstExisting != 0 {
+		if firstExisting != a.ActiveAssetID.Peek() {
+			a.ActivateAsset(firstExisting)
+			a.StatusText.Set("该视频已在队列中，已为你切换。")
+		} else {
+			a.StatusText.Set("该视频已在队列中。")
+		}
 	}
 }
 
 func (a *AppState) ActivateAsset(id int) {
 	if id == 0 {
+		return
+	}
+	if a.ExportRunning.Peek() && id != a.ActiveAssetID.Peek() {
+		a.QueueSelectedID.Set(a.ActiveAssetID.Peek())
+		a.StatusText.Set("正在导出中，请等待完成或取消后再切换视频。")
 		return
 	}
 	for _, asset := range a.Assets.Peek() {
@@ -666,6 +712,96 @@ func (a *AppState) ActivateAsset(id int) {
 		a.loadAsset(asset)
 		return
 	}
+}
+
+func (a *AppState) RemoveAsset(id int) {
+	if id == 0 {
+		return
+	}
+	if a.ExportRunning.Peek() && id == a.ActiveAssetID.Peek() {
+		a.StatusText.Set("当前视频正在导出，暂无法从队列移除。")
+		return
+	}
+	assets := a.Assets.Peek()
+	idx := -1
+	for i, asset := range assets {
+		if asset.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return
+	}
+	wasActive := id == a.ActiveAssetID.Peek()
+	next := make([]VideoAsset, 0, len(assets)-1)
+	next = append(next, assets[:idx]...)
+	next = append(next, assets[idx+1:]...)
+	a.Assets.Set(next)
+	if !wasActive {
+		return
+	}
+	if len(next) > 0 {
+		pick := idx
+		if pick >= len(next) {
+			pick = len(next) - 1
+		}
+		a.ActiveAssetID.Set(0)
+		a.ActivateAsset(next[pick].ID)
+		return
+	}
+	a.clearActiveAsset()
+}
+
+func (a *AppState) clearActiveAsset() {
+	a.StopPlayback()
+	atomic.AddUint64(&a.slimRunSeq, 1)
+	a.cancelField(&a.loadCancel)
+	a.cancelField(&a.frameCancel)
+	a.cancelField(&a.filmstripCancel)
+	a.cancelField(&a.waveformCancel)
+	a.cancelField(&a.keyframeCancel)
+	a.cancelField(&a.thumbCancel)
+	a.cancelField(&a.slimCancel)
+	a.cancelField(&a.slimScanFrameCancel)
+	a.cancelField(&a.cropDetectCancel)
+	a.DetectingCrop.Set(false)
+	a.SlimRunning.Set(false)
+	a.SlimProgress.Set(0)
+	a.SlimPlan.Set(nil)
+	a.SlimScan.Set(nil)
+	a.SlimScanFrame.Set(nil)
+	a.SlimConfirmOpen.Set(false)
+	a.SlimAnalysis.Set("")
+	a.SlimStatus.Set("")
+	if old := a.NativePlayer.Peek(); old != nil {
+		old.Close()
+		a.NativePlayer.Set(nil)
+	}
+	a.UseNativePlayer.Set(false)
+	a.FallbackFrame.Set(nil)
+	a.Filmstrip.Set(nil)
+	a.Waveform.Set(nil)
+	a.Keyframes.Set(nil)
+	a.StartThumb.Set(nil)
+	a.EndThumb.Set(nil)
+	a.editMediaForPath = ""
+	a.InputPath.Set("")
+	a.ActiveAssetID.Set(0)
+	a.QueueSelectedID.Set(0)
+	a.VideoInfo.Set(nil)
+	a.Segments.Set(nil)
+	a.SelectedID.Set(0)
+	a.Playhead.Set(0)
+	a.InvertSelection.Set(false)
+	a.PreviewResultMode.Set(false)
+	a.resetHistory()
+	a.PendingSplit.Set(nil)
+	a.SplitPreview.Set("")
+	a.CompEstimate.Set("")
+	a.CompStatus.Set("")
+	a.CompValid.Set(false)
+	a.StatusText.Set("")
 }
 
 func (a *AppState) saveActiveAsset() {
@@ -733,18 +869,19 @@ func (a *AppState) ClearCompletedTasks() {
 }
 
 func (a *AppState) LoadVideo(path string) {
-	if path == "" {
+	key := canonicalAssetPath(path)
+	if key == "" {
 		return
 	}
 	found := 0
 	for _, asset := range a.Assets.Peek() {
-		if asset.Path == path {
+		if canonicalAssetPath(asset.Path) == key {
 			found = asset.ID
 			break
 		}
 	}
 	if found == 0 {
-		a.AddVideoAssets([]string{path})
+		a.AddVideoAssets([]string{key})
 		return
 	}
 	a.ActivateAsset(found)
@@ -756,12 +893,25 @@ func (a *AppState) loadAsset(asset VideoAsset) {
 		return
 	}
 	a.StopPlayback()
+	atomic.AddUint64(&a.slimRunSeq, 1)
 	a.cancelField(&a.loadCancel)
 	a.cancelField(&a.frameCancel)
 	a.cancelField(&a.filmstripCancel)
 	a.cancelField(&a.waveformCancel)
 	a.cancelField(&a.keyframeCancel)
 	a.cancelField(&a.thumbCancel)
+	a.cancelField(&a.slimCancel)
+	a.cancelField(&a.slimScanFrameCancel)
+	a.cancelField(&a.cropDetectCancel)
+	a.DetectingCrop.Set(false)
+	a.SlimRunning.Set(false)
+	a.SlimProgress.Set(0)
+	a.SlimScan.Set(nil)
+	a.SlimScanFrame.Set(nil)
+	a.SlimConfirmOpen.Set(false)
+	a.SlimAnalysis.Set("")
+	a.SlimStatus.Set("")
+	a.CompStatus.Set("")
 
 	if old := a.NativePlayer.Peek(); old != nil {
 		old.Close()
@@ -774,6 +924,7 @@ func (a *AppState) loadAsset(asset VideoAsset) {
 	a.Keyframes.Set(nil)
 	a.StartThumb.Set(nil)
 	a.EndThumb.Set(nil)
+	a.editMediaForPath = ""
 	a.InputPath.Set(path)
 	a.ActiveAssetID.Set(asset.ID)
 	a.QueueSelectedID.Set(asset.ID)
@@ -852,21 +1003,13 @@ func (a *AppState) loadAsset(asset VideoAsset) {
 			a.syncControlsFromSegment(selected)
 			a.Playhead.Set(0)
 
-			if defFmt := a.SettingsDefaultExportFormat.Peek(); defFmt != "跟随源文件" {
-				a.ExportFormat.Set(defFmt)
+			if defFmt := normalizeFormatKey(a.DefaultExportFormat.Peek()); defFmt != "" {
+				a.ExportFormat.Set(defaultFormatLabel(defFmt))
 			} else {
-				ext := strings.ToLower(filepath.Ext(path))
-				switch ext {
-				case ".mov":
-					a.ExportFormat.Set("MOV")
-				case ".mkv":
-					a.ExportFormat.Set("MKV")
-				default:
-					a.ExportFormat.Set("MP4")
-				}
+				a.ExportFormat.Set(formatForVideoPath(path))
 			}
 			if a.OutputDirectory.Peek() == "" {
-				if defDir := strings.TrimSpace(a.SettingsDefaultOutputDir.Peek()); defDir != "" {
+				if defDir := strings.TrimSpace(a.DefaultOutputDir.Peek()); defDir != "" {
 					a.OutputDirectory.Set(defDir)
 				} else {
 					a.OutputDirectory.Set(filepath.Dir(path))
@@ -884,21 +1027,125 @@ func (a *AppState) loadAsset(asset VideoAsset) {
 			}
 
 			a.UpdateCompressionEstimate()
-			a.extractSingleFrame(0)
-			a.loadFilmstripAsync(path, info.Duration)
-			if info.HasAudio {
-				a.loadWaveformAsync(path)
+			cached := a.cachedMediaFor(path)
+			if cached != nil && cached.fallbackFrame != nil {
+				a.FallbackFrame.Set(cached.fallbackFrame)
+			} else {
+				a.extractSingleFrame(0)
 			}
-			a.loadKeyframesAsync(path)
-			a.refreshStartEndThumbs(selected.Start, selected.End)
+			if cached != nil {
+				if len(cached.filmstrip) > 0 {
+					a.Filmstrip.Set(cached.filmstrip)
+				}
+				if len(cached.waveform) > 0 {
+					a.Waveform.Set(cached.waveform)
+				}
+				if len(cached.keyframes) > 0 {
+					a.Keyframes.Set(cached.keyframes)
+				}
+			}
+			if a.Mode.Peek() == ModeEdit || a.Mode.Peek() == ModeCrop {
+				a.ensureEditMediaLoaded()
+			}
 			a.updateTask(taskID, func(task *TaskItem) {
 				task.Status = TaskDone
 				task.Progress = 1
-				task.Detail = "已就绪"
+				task.Detail = fmt.Sprintf("%d×%d · %s · %s · 已就绪", infoCopy.Width, infoCopy.Height, media.FormatShortTime(infoCopy.Duration), strings.ToUpper(infoCopy.VideoCodec))
 			})
 			a.StatusText.Set("")
 		})
 	}()
+}
+
+func (a *AppState) cachedMediaFor(path string) *cachedAssetMedia {
+	if path == "" {
+		return nil
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil
+	}
+	clean := filepath.Clean(path)
+	ent, ok := a.mediaCache[clean]
+	if !ok || ent == nil {
+		return nil
+	}
+	if ent.size != st.Size() || ent.modTimeNano != st.ModTime().UnixNano() {
+		delete(a.mediaCache, clean)
+		return nil
+	}
+	ent.lastUsed = time.Now()
+	return ent
+}
+
+func (a *AppState) putCachedMedia(path string, mutate func(*cachedAssetMedia)) {
+	if path == "" {
+		return
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return
+	}
+	clean := filepath.Clean(path)
+	ent, ok := a.mediaCache[clean]
+	if !ok || ent == nil || ent.size != st.Size() || ent.modTimeNano != st.ModTime().UnixNano() {
+		const maxCachedAssets = 8
+		if len(a.mediaCache) >= maxCachedAssets {
+			var oldestKey string
+			var oldestTime time.Time
+			first := true
+			for k, v := range a.mediaCache {
+				if k == clean {
+					continue
+				}
+				if first || v.lastUsed.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = v.lastUsed
+					first = false
+				}
+			}
+			if !first {
+				delete(a.mediaCache, oldestKey)
+			}
+		}
+		ent = &cachedAssetMedia{
+			size:        st.Size(),
+			modTimeNano: st.ModTime().UnixNano(),
+		}
+		a.mediaCache[clean] = ent
+	}
+	ent.lastUsed = time.Now()
+	mutate(ent)
+}
+
+func (a *AppState) ensureEditMediaLoaded() {
+	path := a.InputPath.Peek()
+	info := a.VideoInfo.Peek()
+	if path == "" || info == nil || a.editMediaForPath == path {
+		return
+	}
+	a.editMediaForPath = path
+	cached := a.cachedMediaFor(path)
+	if cached != nil && len(cached.filmstrip) > 0 {
+		a.Filmstrip.Set(cached.filmstrip)
+	} else {
+		a.loadFilmstripAsync(path, info.Duration)
+	}
+	if info.HasAudio {
+		if cached != nil && len(cached.waveform) > 0 {
+			a.Waveform.Set(cached.waveform)
+		} else {
+			a.loadWaveformAsync(path)
+		}
+	}
+	if cached != nil && len(cached.keyframes) > 0 {
+		a.Keyframes.Set(cached.keyframes)
+	} else {
+		a.loadKeyframesAsync(path)
+	}
+	if seg, _, ok := a.SelectedSegment(); ok {
+		a.refreshStartEndThumbs(seg.Start, seg.End)
+	}
 }
 
 func (a *AppState) SelectedSegment() (media.ClipSegment, int, bool) {
@@ -1147,20 +1394,76 @@ func (a *AppState) syncControlsFromSegment(seg media.ClipSegment) {
 	a.VolumeInput.Set(seg.Volume)
 }
 
+func modeToIndex(m Mode) int {
+	switch m {
+	case ModeCrop:
+		return 1
+	case ModeCompress:
+		return 2
+	case ModeSlim:
+		return 3
+	default:
+		return 0
+	}
+}
+
+func indexToMode(idx int) Mode {
+	switch idx {
+	case 1:
+		return ModeCrop
+	case 2:
+		return ModeCompress
+	case 3:
+		return ModeSlim
+	default:
+		return ModeEdit
+	}
+}
+
+func (a *AppState) SetModeByIndex(idx int) {
+	a.SetMode(indexToMode(idx))
+}
+
 func (a *AppState) SetMode(m Mode) {
+	idx := modeToIndex(m)
+	if a.ModeIdx.Peek() != idx {
+		a.ModeIdx.Set(idx)
+	}
 	if a.Mode.Peek() == m {
 		return
 	}
 	if m == ModeCrop || m == ModeCompress || m == ModeSlim {
 		a.StopPlayback()
 	}
+	if m != ModeSlim {
+		a.SlimConfirmOpen.Set(false)
+	}
 	a.Mode.Set(m)
+	if m == ModeEdit || m == ModeCrop {
+		a.ensureEditMediaLoaded()
+	}
 	if m == ModeCompress {
 		a.UpdateCompressionEstimate()
+	}
+	if m == ModeSlim {
+		a.ensureSlimFilmstripLoaded()
 	}
 	if m == ModeCrop {
 		a.CropVersion.Update(func(v int) int { return v + 1 })
 	}
+}
+
+func (a *AppState) ensureSlimFilmstripLoaded() {
+	path := a.InputPath.Peek()
+	info := a.VideoInfo.Peek()
+	if path == "" || info == nil || len(a.Filmstrip.Peek()) > 0 {
+		return
+	}
+	if cached := a.cachedMediaFor(path); cached != nil && len(cached.filmstrip) > 0 {
+		a.Filmstrip.Set(cached.filmstrip)
+		return
+	}
+	a.loadFilmstripAsync(path, info.Duration)
 }
 
 func (a *AppState) Seek(seconds float64) {
@@ -1182,6 +1485,32 @@ func (a *AppState) Seek(seconds float64) {
 		}
 	}
 	a.extractSingleFrame(seconds)
+}
+
+// ScrubSeek provides responsive timeline scrubbing without spawning an FFmpeg
+// decode storm on every pointer-move event. In fallback mode it shows the nearest
+// cached filmstrip frame immediately and throttles exact frame decoding.
+func (a *AppState) ScrubSeek(seconds float64) {
+	info := a.VideoInfo.Peek()
+	if info == nil {
+		return
+	}
+	seconds = clampF(seconds, 0, info.Duration)
+	a.Playhead.Set(seconds)
+	if a.UseNativePlayer.Peek() {
+		if p := a.NativePlayer.Peek(); p != nil {
+			p.Seek(time.Duration(seconds * float64(time.Second)))
+			return
+		}
+	}
+	if bmp := a.NearestFilmFrame(seconds); bmp != nil {
+		a.FallbackFrame.Set(bmp)
+	}
+	now := time.Now()
+	if now.Sub(a.lastScrubDecode) >= 75*time.Millisecond {
+		a.lastScrubDecode = now
+		a.extractSingleFrame(seconds)
+	}
 }
 
 func (a *AppState) extractSingleFrame(seconds float64) {
@@ -1207,6 +1536,11 @@ func (a *AppState) extractSingleFrame(seconds float64) {
 				return
 			}
 			a.FallbackFrame.Set(bmp)
+			if seconds <= 0.05 && a.InputPath.Peek() == path {
+				a.putCachedMedia(path, func(ent *cachedAssetMedia) {
+					ent.fallbackFrame = bmp
+				})
+			}
 		})
 	}()
 }
@@ -1735,6 +2069,7 @@ func (a *AppState) ApplySegmentSettings() {
 		seg.FadeIn = fadeIn
 		seg.FadeOut = fadeOut
 	})
+	a.ensureCompatibleExportMode()
 }
 
 func (a *AppState) SetSelectedCrop(crop media.CropRect) {
@@ -1744,6 +2079,28 @@ func (a *AppState) SetSelectedCrop(crop media.CropRect) {
 	})
 	a.applySharedCrop(crop, a.CropAspectIdx.Peek(), a.sharedCropAspect(crop))
 	a.CropVersion.Update(func(v int) int { return v + 1 })
+	if !crop.IsFull() {
+		a.ensureCompatibleExportMode()
+	}
+}
+
+func (a *AppState) ensureCompatibleExportMode() {
+	if a.ExportMode.Peek() != "快速复制" {
+		return
+	}
+	info := a.VideoInfo.Peek()
+	seg, _, ok := a.SelectedSegment()
+	if info == nil || !ok {
+		return
+	}
+	format := strings.ToLower(a.ExportFormat.Peek())
+	if format != "mov" && format != "mkv" {
+		format = "mp4"
+	}
+	if seg.HasCopyConflicts() && !media.CanLosslessRotate(*info, seg, format, media.ExportOptions{}) {
+		a.ExportMode.Set("精确导出")
+		a.StatusText.Set("已应用裁剪或画面/速度调整，导出方式已自动切换为“精确导出”。")
+	}
 }
 
 func (a *AppState) ResetCrop() {
@@ -1753,6 +2110,48 @@ func (a *AppState) ResetCrop() {
 	a.CropAspectIdx.Set(0)
 	a.SetSelectedCrop(media.FullCrop())
 	a.StatusText.Set("已重置当前片段裁剪选区。")
+}
+
+func (a *AppState) AutoDetectCrop() {
+	if a.DetectingCrop.Peek() {
+		return
+	}
+	path := a.InputPath.Peek()
+	info := a.VideoInfo.Peek()
+	if path == "" || info == nil {
+		return
+	}
+	infoCopy := *info
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	a.setCancel(&a.cropDetectCancel, cancel)
+	a.DetectingCrop.Set(true)
+	a.StatusText.Set("正在自动检测黑边…")
+
+	go func() {
+		rect, detected, err := media.DetectBlackBorders(ctx, path, infoCopy)
+		a.post(func() {
+			a.DetectingCrop.Set(false)
+			a.clearCancel(&a.cropDetectCancel)
+			if a.InputPath.Peek() != path {
+				return
+			}
+			if err != nil {
+				if !errors.Is(err, context.Canceled) {
+					a.StatusText.Set("自动黑边检测失败：" + err.Error())
+				}
+				return
+			}
+			if !detected {
+				a.StatusText.Set("未检测到明显黑边，保持完整画面。")
+				return
+			}
+			a.pushUndo()
+			a.CropAspectIdx.Set(0)
+			a.SetSelectedCrop(rect)
+			w, h := media.EffectiveCropSize(rect, infoCopy)
+			a.StatusText.Set(fmt.Sprintf("已自动去除黑边：%d × %d（可拖动微调或撤销）。", w, h))
+		})
+	}()
 }
 
 func (a *AppState) sharedCropAspect(crop media.CropRect) float64 {
@@ -2033,6 +2432,11 @@ func (a *AppState) loadWaveformAsync(path string) {
 				return
 			}
 			a.Waveform.Set(peaks)
+			if a.InputPath.Peek() == path {
+				a.putCachedMedia(path, func(ent *cachedAssetMedia) {
+					ent.waveform = peaks
+				})
+			}
 		})
 	}()
 }
@@ -2052,6 +2456,11 @@ func (a *AppState) loadKeyframesAsync(path string) {
 				return
 			}
 			a.Keyframes.Set(kfs)
+			if a.InputPath.Peek() == path {
+				a.putCachedMedia(path, func(ent *cachedAssetMedia) {
+					ent.keyframes = kfs
+				})
+			}
 		})
 	}()
 }
@@ -2132,6 +2541,11 @@ func (a *AppState) loadFilmstripAsync(path string, duration float64) {
 						frames = append(frames, FilmFrame{At: item.at, Bmp: bmp})
 					}
 					a.Filmstrip.Set(frames)
+					if a.InputPath.Peek() == path {
+						a.putCachedMedia(path, func(ent *cachedAssetMedia) {
+							ent.filmstrip = frames
+						})
+					}
 				})
 				return
 			}
@@ -2159,6 +2573,11 @@ func (a *AppState) loadFilmstripAsync(path string, duration float64) {
 					return
 				}
 				a.Filmstrip.Set(frames)
+				if a.InputPath.Peek() == path {
+					a.putCachedMedia(path, func(ent *cachedAssetMedia) {
+						ent.filmstrip = frames
+					})
+				}
 			})
 		}
 	}()
@@ -2168,6 +2587,22 @@ func (a *AppState) refreshStartEndThumbs(start, end float64) {
 	path := a.InputPath.Peek()
 	if path == "" {
 		return
+	}
+	endThumbAt := math.Max(0, end-0.04)
+	if info := a.VideoInfo.Peek(); info != nil {
+		fps := info.FrameRate
+		if fps <= 0 {
+			fps = 25
+		}
+		margin := math.Max(0.04, 1.5/fps)
+		if info.Duration > 0 && end >= info.Duration-0.1 {
+			// Container duration can exceed the last video frame PTS (e.g. longer audio track).
+			margin = math.Max(0.08, 2.0/fps)
+		}
+		endThumbAt = math.Max(0, end-margin)
+		if endThumbAt < start {
+			endThumbAt = start
+		}
 	}
 	a.cancelField(&a.thumbCancel)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -2180,7 +2615,7 @@ func (a *AppState) refreshStartEndThumbs(start, end float64) {
 			if ctx.Err() != nil {
 				return
 			}
-			eImg, _, err2 := reader.Frame(time.Duration(math.Max(0, end-0.02) * float64(time.Second)))
+			eImg, _, err2 := reader.Frame(time.Duration(endThumbAt * float64(time.Second)))
 			if ctx.Err() != nil {
 				return
 			}
@@ -2214,7 +2649,7 @@ func (a *AppState) refreshStartEndThumbs(start, end float64) {
 		}()
 		go func() {
 			defer wg.Done()
-			endData, err2 = media.ExtractPreviewJPEG(ctx, path, math.Max(0, end-0.02), 360, 204)
+			endData, err2 = media.ExtractPreviewJPEG(ctx, path, endThumbAt, 360, 204)
 		}()
 		wg.Wait()
 		if ctx.Err() != nil {
@@ -2257,10 +2692,10 @@ func (a *AppState) NearestFilmFrame(t float64) *ui.Bitmap {
 	return best.Bmp
 }
 
-func (a *AppState) beginExport(title, outDir string) context.Context {
+func (a *AppState) beginExport(taskTitle, liveTitle, outDir string) context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.setCancel(&a.exportCancel, cancel)
-	taskID := a.enqueueTask(title, a.InputPath.Peek())
+	taskID := a.enqueueTask(taskTitle, a.InputPath.Peek())
 	a.mu.Lock()
 	a.exportTaskID = taskID
 	a.exportTaskStatus = TaskRunning
@@ -2270,12 +2705,26 @@ func (a *AppState) beginExport(title, outDir string) context.Context {
 		task.Status = TaskRunning
 		task.Detail = "正在执行"
 	})
-	a.exportTitle.Set(title)
+	a.exportTitle.Set(liveTitle)
 	a.exportTarget.Set(outDir)
 	a.lastExportPath.Set("")
 	a.ExportProgress.Set(0)
 	a.ExportRunning.Set(true)
 	return ctx
+}
+
+// commitPartialFile atomically moves a temporary export file to its final destination,
+// re-checking for filename collisions right before renaming so existing files are never overwritten.
+func commitPartialFile(partialPath, preferredDest string) (string, error) {
+	finalPath := preferredDest
+	if _, err := os.Stat(finalPath); !errors.Is(err, os.ErrNotExist) {
+		finalPath = media.UniquePath(filepath.Dir(preferredDest), filepath.Base(preferredDest))
+	}
+	if err := os.Rename(partialPath, finalPath); err != nil {
+		_ = os.Remove(partialPath)
+		return "", err
+	}
+	return finalPath, nil
 }
 
 func (a *AppState) finishExport() {
@@ -2385,12 +2834,17 @@ func (a *AppState) ExportSegments() {
 	}
 
 	a.StopPlayback()
-	ctx := a.beginExport("正在准备导出", outDir)
+	taskTitle := "导出片段"
+	if mergeOut {
+		taskTitle = "合并导出"
+	}
+	ctx := a.beginExport(taskTitle, "正在准备导出", outDir)
 
 	segsCopy := append([]media.ClipSegment(nil), segs...)
 	infoCopy := *info
 	useGPU := a.UseGPU.Peek()
 	gpuInfo := a.GPUInfo.Peek()
+	configuredWorkers := parseParallelTasksLabel(a.MaxParallelTasks.Peek())
 
 	go func() {
 		defer a.post(a.finishExport)
@@ -2412,7 +2866,7 @@ func (a *AppState) ExportSegments() {
 				outPaths[0] = mergedOutPath
 			} else {
 				var err error
-				mergeWork, err = os.MkdirTemp("", "acaycut-merge-*")
+				mergeWork, err = media.MkdirWork("acaycut-merge-*")
 				if err != nil {
 					a.markExportTask(TaskFailed, err.Error())
 					a.post(func() { a.StatusText.Set(err.Error()) })
@@ -2446,7 +2900,21 @@ func (a *AppState) ExportSegments() {
 			}
 		}
 
-		workers := a.ParallelExportWorkers(total, fastCopy, useGPU, gpuInfo)
+		workers := 1
+		if total > 1 {
+			if configuredWorkers > 0 {
+				workers = configuredWorkers
+			} else if fastCopy {
+				workers = 4
+			} else if useGPU && gpuInfo.Available() {
+				workers = gpuInfo.ParallelEncodes()
+			} else {
+				workers = 2
+			}
+			if workers > total {
+				workers = total
+			}
+		}
 
 		jobCtx, cancelJobs := context.WithCancel(ctx)
 		defer cancelJobs()
@@ -2500,7 +2968,7 @@ func (a *AppState) ExportSegments() {
 					Format:            format,
 					VideoBitrateKbps:  videoBitrateKbps,
 					IncludeAudio:      true,
-					PreserveSubtitles: format == "mkv",
+					PreserveSubtitles: len(infoCopy.SubtitleStreams) > 0,
 					FastCopy:          fastCopy,
 					UseGPU:            useGPU,
 					GPU:               gpuInfo,
@@ -2524,14 +2992,15 @@ func (a *AppState) ExportSegments() {
 					})
 					return
 				}
-				if err := os.Rename(partialPath, outPath); err != nil {
-					_ = os.Remove(partialPath)
+				finalOut, renameErr := commitPartialFile(partialPath, outPath)
+				if renameErr != nil {
 					errOnce.Do(func() {
-						firstErr = err
+						firstErr = renameErr
 						cancelJobs()
 					})
 					return
 				}
+				outPath = finalOut
 				atomic.AddInt64(&doneCount, 1)
 				progMu.Lock()
 				progressPerSeg[idx] = 1
@@ -2601,12 +3070,13 @@ func (a *AppState) ExportSegments() {
 				})
 				return
 			}
-			if err := os.Rename(partialMerged, mergedOutPath); err != nil {
-				_ = os.Remove(partialMerged)
-				a.markExportTask(TaskFailed, err.Error())
-				a.post(func() { a.StatusText.Set(err.Error()) })
+			finalMerged, renameErr := commitPartialFile(partialMerged, mergedOutPath)
+			if renameErr != nil {
+				a.markExportTask(TaskFailed, renameErr.Error())
+				a.post(func() { a.StatusText.Set(renameErr.Error()) })
 				return
 			}
+			mergedOutPath = finalMerged
 			lastOut = mergedOutPath
 		}
 
@@ -2624,33 +3094,17 @@ func (a *AppState) ExportSegments() {
 	}()
 }
 
-func effectiveAudioBitrateBPS(info media.VideoInfo, includeAudio bool, targetKbps int) float64 {
-	if !includeAudio || !info.HasAudio {
-		return 0
-	}
-	target := float64(targetKbps) * 1000.0
-	if target <= 0 {
-		target = 128_000.0
-	}
-	if info.AudioBitrate != nil && *info.AudioBitrate > 0 && *info.AudioBitrate < target {
-		return *info.AudioBitrate
-	}
-	return target
-}
-
 func (a *AppState) BuildCompressionSettings() (CompressionSettings, error) {
 	info := a.VideoInfo.Peek()
 	if info == nil {
 		return CompressionSettings{}, errors.New("请先选择视频。")
 	}
 	mode := compModeKey(a.CompMode.Peek())
-	includeAudio := a.CompKeepAudio.Peek()
+	includeAudio := a.CompKeepAudio.Peek() && info.HasAudio
 	audioRate := parseAudioRate(a.CompAudioRate.Peek())
 	encoder := "libx264"
-	isHEVC := false
 	if strings.Contains(a.CompCodec.Peek(), "265") || strings.Contains(a.CompCodec.Peek(), "HEVC") {
 		encoder = "libx265"
-		isHEVC = true
 	}
 	format := strings.ToLower(a.CompFormat.Peek())
 	if format != "mov" && format != "mkv" {
@@ -2659,97 +3113,197 @@ func (a *AppState) BuildCompressionSettings() (CompressionSettings, error) {
 	maxEdge := parseMaxEdge(a.CompMaxEdge.Peek())
 	maxFPS := parseMaxFPS(a.CompMaxFPS.Peek())
 
-	srcCodec := strings.ToLower(info.VideoCodec)
-	srcHighEff := srcCodec == "hevc" || srcCodec == "h265" || srcCodec == "av1" || srcCodec == "vp9"
-	upgradingToHEVC := isHEVC && !srcHighEff
-	preventIncrease := a.SettingsPreventSizeIncrease.Peek()
-
-	crf := 24
-	if isHEVC {
-		crf = 27
-	}
+	crf := 22
 	preset := "medium"
 	edge := maxEdge
 	fps := maxFPS
 	actualAudio := audioRate
-	capRatio := 0.0
-
+	isAutoMode := false
 	switch mode {
 	case "high":
-		if isHEVC {
-			crf = 24
-		} else {
-			crf = 21
-		}
-		preset, edge, fps, actualAudio = "slow", 0, 0, 192
-		if preventIncrease {
-			if upgradingToHEVC {
-				capRatio = 0.72
-			} else {
-				capRatio = 0.85
-			}
+		isAutoMode = true
+		crf, preset, edge, fps, actualAudio = 20, "slow", 0, 0, 160
+		if encoder == "libx265" {
+			preset = "medium"
 		}
 	case "medium":
-		if isHEVC {
-			crf = 27
-		} else {
-			crf = 24
-		}
-		preset, edge, fps, actualAudio = "medium", 1920, 30, 128
-		if preventIncrease {
-			if upgradingToHEVC {
-				capRatio = 0.55
+		isAutoMode = true
+		crf, preset, edge, fps, actualAudio = 22, "medium", 1920, 30, 128
+	case "small":
+		isAutoMode = true
+		crf, preset, edge, fps, actualAudio = 26, "medium", 1280, 30, 96
+	}
+	if isAutoMode {
+		outW, outH := effectiveOutputDimensions(*info, edge)
+		crf = media.CalibratedPresetCRF(crf, encoder, outW, outH)
+	}
+
+	copyAudio := false
+	audioChannels := 0
+	effectiveAudioKbps := 0.0
+	var audioSummaryParts []string
+	allowDownmix := a.CompAudioMixdown.Peek() == "立体声 (2.0)"
+	if includeAudio {
+		if len(info.AudioStreams) > 1 {
+			allCopied := true
+			anyDownmixed := false
+			for _, st := range info.AudioStreams {
+				trackRate, trackCh := media.RecommendedAudioBitrateKbps(actualAudio, st.Channels, allowDownmix)
+				stKbps := 0.0
+				if st.Bitrate != nil && *st.Bitrate > 0 {
+					stKbps = *st.Bitrate / 1000.0
+				}
+				if trackCh > 0 && st.Channels > trackCh {
+					anyDownmixed = true
+				}
+				if trackCh == 0 && media.CanCopyAudioCodec(st.Codec, format) && stKbps > 0 && stKbps <= float64(trackRate) {
+					effectiveAudioKbps += stKbps
+				} else {
+					allCopied = false
+					if stKbps > 0 && stKbps < float64(trackRate) && trackCh == 0 {
+						capped := int(math.Round(stKbps))
+						if capped < 64 {
+							capped = 64
+						}
+						trackRate = min(trackRate, capped)
+					}
+					effectiveAudioKbps += float64(trackRate)
+				}
+			}
+			copyAudio = allCopied
+			if anyDownmixed {
+				audioChannels = 2
+				audioSummaryParts = append(audioSummaryParts, fmt.Sprintf("%d 条音轨（环绕声→立体声）", len(info.AudioStreams)))
+			} else if allCopied {
+				audioSummaryParts = append(audioSummaryParts, fmt.Sprintf("%d 条音轨透传", len(info.AudioStreams)))
 			} else {
-				capRatio = 0.65
+				audioSummaryParts = append(audioSummaryParts, fmt.Sprintf("%d 条音轨", len(info.AudioStreams)))
+			}
+		} else {
+			actualAudio, audioChannels = media.RecommendedAudioBitrateKbps(actualAudio, info.AudioChannels, allowDownmix)
+			srcAudioKbps := 0.0
+			if info.AudioBitrate != nil && *info.AudioBitrate > 0 {
+				srcAudioKbps = *info.AudioBitrate / 1000.0
+			}
+			if audioChannels == 0 && srcAudioKbps > 0 && srcAudioKbps <= float64(actualAudio) {
+				if info.CanCopyAudio(format) {
+					copyAudio = true
+					effectiveAudioKbps = srcAudioKbps
+					audioSummaryParts = append(audioSummaryParts, "音频透传")
+				} else {
+					capped := int(math.Round(srcAudioKbps))
+					if capped < 64 {
+						capped = 64
+					}
+					actualAudio = min(actualAudio, capped)
+					effectiveAudioKbps = float64(actualAudio)
+				}
+			} else {
+				if srcAudioKbps == 0 && isAutoMode && info.SourceBytes > 0 && info.Duration > 0 {
+					srcTotalKbps := float64(info.SourceBytes) * 8.0 / info.Duration / 1000.0
+					if float64(actualAudio) > srcTotalKbps*0.5 {
+						capped := int(math.Floor(srcTotalKbps * 0.3))
+						if capped < 64 {
+							capped = 64
+						}
+						actualAudio = min(actualAudio, capped)
+					}
+				}
+				effectiveAudioKbps = float64(actualAudio)
+				if audioChannels == 2 && info.AudioChannels > 2 {
+					audioSummaryParts = append(audioSummaryParts, fmt.Sprintf("%d 声道→立体声", info.AudioChannels))
+				} else if info.AudioChannels > 2 {
+					audioSummaryParts = append(audioSummaryParts, fmt.Sprintf("保留 %d 声道", info.AudioChannels))
+				}
 			}
 		}
-	case "small":
-		if isHEVC {
-			crf = 30
+	} else {
+		actualAudio = 0
+	}
+
+	preserveSubtitles := a.CompKeepSubtitles.Peek() && len(info.SubtitleStreams) > 0
+	subtitleSummary := ""
+	subtitleWarning := ""
+	if preserveSubtitles {
+		if format == "mkv" {
+			subtitleSummary = fmt.Sprintf("保留 %d 条字幕", len(info.SubtitleStreams))
 		} else {
-			crf = 28
-		}
-		preset, edge, fps, actualAudio = "fast", 1280, 30, 96
-		if preventIncrease {
-			if upgradingToHEVC {
-				capRatio = 0.38
-			} else {
-				capRatio = 0.45
+			textCount := len(info.TextSubtitleStreams())
+			if textCount > 0 {
+				subtitleSummary = fmt.Sprintf("保留 %d 条文本字幕", textCount)
+			}
+			if info.HasBitmapSubtitles() {
+				subtitleWarning = "提示：MP4/MOV 不支持 PGS/VOBSUB 位图软字幕，如需完整保留请选择 MKV 容器。"
 			}
 		}
 	}
 
-	var bitrate *float64
-	var maxVideoBitrate *float64
-	var estimate *int64
-	var maxEst *int64
+	var sourceVideoCeiling *float64
+	if info.SourceBytes > 0 && info.Duration > 0 {
+		srcTotalKbps := float64(info.SourceBytes) * 8.0 / info.Duration / 1000.0
+		budgetFromSize := srcTotalKbps*0.97 - effectiveAudioKbps
+		srcVideo := media.SourceVideoBitrateKbps(*info)
+		var ceiling float64
+		hasCeiling := false
+		if budgetFromSize > 0 {
+			ceiling = budgetFromSize
+			hasCeiling = true
+		}
+		if srcVideo != nil && *srcVideo > 0 {
+			if !hasCeiling || *srcVideo < ceiling {
+				ceiling = *srcVideo
+				hasCeiling = true
+			}
+		}
+		if hasCeiling {
+			c := math.Max(64, ceiling)
+			sourceVideoCeiling = &c
+		}
+	} else if srcVideo := media.SourceVideoBitrateKbps(*info); srcVideo != nil && *srcVideo > 0 {
+		c := math.Max(64, *srcVideo)
+		sourceVideoCeiling = &c
+	}
 
+	var maxVideoBitrate *float64
+	if sourceVideoCeiling != nil {
+		factor := 0.95
+		switch mode {
+		case "high":
+			factor = 0.88
+		case "medium":
+			factor = 0.80
+		case "small":
+			factor = 0.65
+		case "crf":
+			factor = 0.95
+		case "bitrate", "size", "percent":
+			factor = 1.0
+		}
+		capRate := math.Max(64, *sourceVideoCeiling*factor)
+		maxVideoBitrate = &capRate
+	}
+
+	var bitrate *float64
+	var estimate *int64
+	var estimateMax *int64
 	switch mode {
 	case "crf":
-		defCRF := 23
-		if isHEVC {
-			defCRF = 26
-		}
-		v, err := parseIntRange(a.CompValue.Peek(), defCRF, 1, 51, "CRF")
+		v, err := parseIntRange(a.CompValue.Peek(), 23, 1, 51, "CRF")
 		if err != nil {
 			return CompressionSettings{}, err
 		}
 		crf = v
-		if preventIncrease {
-			if upgradingToHEVC {
-				capRatio = 0.80
-			} else {
-				capRatio = 0.92
-			}
-		}
 	case "bitrate":
 		v, err := parseFloatRange(a.CompValue.Peek(), 4000, 64, 200000, "视频码率")
 		if err != nil {
 			return CompressionSettings{}, err
 		}
+		audioBPS := effectiveAudioKbps * 1000.0
+		est := int64((v*1000.0 + audioBPS) / 0.97 * info.Duration / 8.0)
+		if info.SourceBytes > 0 && est >= info.SourceBytes {
+			return CompressionSettings{}, errors.New("目标视频码率过高，预计输出体积不小于源文件，请调低码率。")
+		}
 		bitrate = &v
-		audioBPS := effectiveAudioBitrateBPS(*info, includeAudio, actualAudio)
-		est := int64((v*1000.0 + audioBPS) * info.Duration / 8.0)
 		estimate = &est
 	case "size", "percent":
 		var targetBytes int64
@@ -2771,8 +3325,8 @@ func (a *AppState) BuildCompressionSettings() (CompressionSettings, error) {
 			return CompressionSettings{}, errors.New("目标大小须小于源视频体积。")
 		}
 		estimate = &targetBytes
-		totalBPS := float64(targetBytes) * 8.0 / info.Duration * 0.96
-		audioBPS := effectiveAudioBitrateBPS(*info, includeAudio, actualAudio)
+		totalBPS := float64(targetBytes) * 8.0 / info.Duration * 0.97
+		audioBPS := effectiveAudioKbps * 1000.0
 		br := (totalBPS - audioBPS) / 1000.0
 		if br < 64 {
 			return CompressionSettings{}, errors.New("目标体积过小，无法为视频和声音保留有效码率。")
@@ -2780,78 +3334,156 @@ func (a *AppState) BuildCompressionSettings() (CompressionSettings, error) {
 		bitrate = &br
 	}
 
-	srcKbps := media.SourceVideoBitrateKbps(*info)
-	if bitrate == nil && capRatio > 0 && srcKbps != nil {
-		capK := math.Max(64, *srcKbps*capRatio)
-		maxVideoBitrate = &capK
-		audioBPS := effectiveAudioBitrateBPS(*info, includeAudio, actualAudio)
-		est := int64((capK*1000.0 + audioBPS) * info.Duration / 8.0)
-		maxEst = &est
+	var sourceWarning string
+	if estimate == nil && maxVideoBitrate != nil && info.Duration > 0 {
+		upperBytes := int64(((*maxVideoBitrate + effectiveAudioKbps) * 1000.0 / 0.97) * info.Duration / 8.0)
+		if upperBytes > 0 && (info.SourceBytes <= 0 || upperBytes < info.SourceBytes) {
+			estimateMax = &upperBytes
+		} else if info.SourceBytes > 0 && upperBytes >= info.SourceBytes {
+			sourceWarning = "提示：源视频码率已很低，可能无法再减小；若输出不小于源文件将自动取消保存。"
+		}
 	}
-
-	warning := ""
-	if srcHighEff && !isHEVC {
-		warning = fmt.Sprintf("源视频已是高效编码（%s），转为 H.264 压缩空间有限，建议改用 HEVC / H.265。", strings.ToUpper(info.VideoCodec))
-	} else if srcKbps != nil && info.Width > 0 && info.Height > 0 && info.FrameRate > 0 {
-		bpp := (*srcKbps * 1000.0) / (float64(info.Width) * float64(info.Height) * info.FrameRate)
-		if bpp < 0.055 && (mode == "high" || mode == "crf") {
-			warning = fmt.Sprintf("源视频码率已较低（%.2f Mbps），高画质档位的体积缩减空间有限。", *srcKbps/1000.0)
+	if sourceWarning == "" && estimate == nil {
+		sourceWarning = compressionSourceWarning(*info, encoder, mode, edge, fps)
+	}
+	if subtitleWarning != "" {
+		if sourceWarning != "" {
+			sourceWarning += "\n" + subtitleWarning
+		} else {
+			sourceWarning = subtitleWarning
 		}
 	}
 
 	return CompressionSettings{
-		Mode:            mode,
-		Quality:         crf,
-		VideoBitrate:    bitrate,
-		MaxVideoBitrate: maxVideoBitrate,
-		MaxEdge:         edge,
-		MaxFPS:          fps,
-		AudioBitrate:    actualAudio,
-		Encoder:         encoder,
-		Preset:          preset,
-		IncludeAudio:    includeAudio,
-		Format:          format,
-		EstimatedBytes:  estimate,
-		MaxEstBytes:     maxEst,
-		Warning:         warning,
+		Quality:            crf,
+		VideoBitrate:       bitrate,
+		MaxVideoBitrate:    maxVideoBitrate,
+		MaxEdge:            edge,
+		MaxFPS:             fps,
+		AudioBitrate:       actualAudio,
+		AudioChannels:      audioChannels,
+		EffectiveAudioKbps: effectiveAudioKbps,
+		CopyAudio:          copyAudio,
+		AudioSummary:       strings.Join(audioSummaryParts, " · "),
+		PreserveSubtitles:  preserveSubtitles,
+		SubtitleSummary:    subtitleSummary,
+		Encoder:            encoder,
+		Preset:             preset,
+		Tune:               parseCompTune(a.CompTune.Peek()),
+		Deinterlace:        parseDeinterlaceLabel(a.CompDeinterlace.Peek()),
+		TwoPass:            bitrate != nil && a.CompTwoPass.Peek(),
+		IncludeAudio:       includeAudio,
+		Format:             format,
+		EstimatedBytes:     estimate,
+		EstimatedMaxBytes:  estimateMax,
+		SourceWarning:      sourceWarning,
 	}, nil
+}
+
+func compressionSourceWarning(info media.VideoInfo, encoder, mode string, maxEdge int, maxFPS float64) string {
+	srcCodec := strings.ToLower(strings.TrimSpace(info.VideoCodec))
+	efficientSource := srcCodec == "hevc" || srcCodec == "h265" || srcCodec == "av1" || srcCodec == "vp9"
+	if efficientSource && encoder == "libx264" {
+		return "提示：源视频已是高效编码，转为 H.264 压缩空间有限，建议使用 HEVC 或改用智能瘦身。"
+	}
+	srcVideo := media.SourceVideoBitrateKbps(info)
+	if srcVideo == nil || *srcVideo <= 0 || info.Width <= 0 || info.Height <= 0 {
+		return ""
+	}
+	srcW := float64(info.Width)
+	srcH := float64(info.Height)
+	srcFPS := info.FrameRate
+	if srcFPS <= 0 {
+		srcFPS = 30
+	}
+	outW, outH, outFPS := srcW, srcH, srcFPS
+	if maxEdge > 0 && math.Max(outW, outH) > float64(maxEdge) {
+		scale := float64(maxEdge) / math.Max(outW, outH)
+		outW *= scale
+		outH *= scale
+	}
+	if maxFPS > 0 && outFPS > maxFPS {
+		outFPS = maxFPS
+	}
+	srcPixelRate := srcW * srcH * srcFPS
+	outPixelRate := outW * outH * outFPS
+	if srcPixelRate <= 0 {
+		return ""
+	}
+	srcBpp := (*srcVideo * 1000.0) / srcPixelRate
+	lowBppThreshold := 0.035
+	if efficientSource {
+		lowBppThreshold = 0.025
+	}
+	if srcBpp < lowBppThreshold && outPixelRate >= srcPixelRate*0.75 && (mode == "high" || mode == "crf" || (mode == "medium" && outPixelRate >= srcPixelRate*0.9)) {
+		return "提示：源视频已高效压缩，继续压缩空间有限，可能无法再减小体积。"
+	}
+	return ""
 }
 
 func (a *AppState) UpdateCompressionEstimate() {
 	info := a.VideoInfo.Peek()
 	if info == nil {
+		a.CompValid.Set(false)
 		a.CompEstimate.Set("")
-		a.CompWarning.Set("")
 		return
 	}
 	settings, err := a.BuildCompressionSettings()
 	if err != nil {
+		a.CompValid.Set(false)
 		a.CompEstimate.Set(err.Error())
-		a.CompWarning.Set("")
 		return
 	}
-	a.CompWarning.Set(settings.Warning)
-	srcKbps := media.SourceVideoBitrateKbps(*info)
+	a.CompValid.Set(true)
+	var base string
+	gpuActive := a.UseGPU.Peek() && a.GPUInfo.Peek().Available()
 	switch {
 	case settings.EstimatedBytes != nil:
-		a.CompEstimate.Set(fmt.Sprintf("原文件 %s · 预计 %s",
-			media.FormatBytes(info.SourceBytes), media.FormatBytes(*settings.EstimatedBytes)))
-	case settings.MaxEstBytes != nil && settings.MaxVideoBitrate != nil:
-		if srcKbps != nil {
-			a.CompEstimate.Set(fmt.Sprintf("原文件 %s（%.2f Mbps）· 上限 %.2f Mbps · 预计 ≤ %s",
-				media.FormatBytes(info.SourceBytes), *srcKbps/1000.0, *settings.MaxVideoBitrate/1000.0, media.FormatBytes(*settings.MaxEstBytes)))
-		} else {
-			a.CompEstimate.Set(fmt.Sprintf("原文件 %s · 预计 ≤ %s",
-				media.FormatBytes(info.SourceBytes), media.FormatBytes(*settings.MaxEstBytes)))
+		passHint := ""
+		if settings.VideoBitrate != nil {
+			if gpuActive {
+				if settings.TwoPass {
+					passHint = " · GPU 单遍（回退 CPU 时 2-Pass）"
+				} else {
+					passHint = " · GPU 单遍"
+				}
+			} else if settings.TwoPass {
+				passHint = " · 2-Pass"
+			} else {
+				passHint = " · 单遍"
+			}
 		}
-	default:
-		if srcKbps != nil {
-			a.CompEstimate.Set(fmt.Sprintf("原文件 %s（%.2f Mbps · CRF %d）",
-				media.FormatBytes(info.SourceBytes), *srcKbps/1000.0, settings.Quality))
+		base = fmt.Sprintf("原文件 %s · 预计 %s%s",
+			media.FormatBytes(info.SourceBytes), media.FormatBytes(*settings.EstimatedBytes), passHint)
+	case settings.EstimatedMaxBytes != nil:
+		base = fmt.Sprintf("原文件 %s · 预计 ≤ %s",
+			media.FormatBytes(info.SourceBytes), media.FormatBytes(*settings.EstimatedMaxBytes))
+	case info.SourceBytes > 0:
+		base = fmt.Sprintf("原文件 %s", media.FormatBytes(info.SourceBytes))
+	}
+	var extras []string
+	if settings.AudioSummary != "" {
+		extras = append(extras, settings.AudioSummary)
+	}
+	if settings.SubtitleSummary != "" {
+		extras = append(extras, settings.SubtitleSummary)
+	}
+	if len(extras) > 0 {
+		if base != "" {
+			base += "\n" + strings.Join(extras, " · ")
 		} else {
-			a.CompEstimate.Set(fmt.Sprintf("原文件 %s（CRF %d）", media.FormatBytes(info.SourceBytes), settings.Quality))
+			base = strings.Join(extras, " · ")
 		}
 	}
+	if settings.SourceWarning != "" {
+		if base != "" {
+			a.CompEstimate.Set(base + "\n" + settings.SourceWarning)
+		} else {
+			a.CompEstimate.Set(settings.SourceWarning)
+		}
+		return
+	}
+	a.CompEstimate.Set(base)
 }
 
 func (a *AppState) OnCompressionModeChanged() {
@@ -2860,7 +3492,19 @@ func (a *AppState) OnCompressionModeChanged() {
 	case "crf":
 		a.CompValue.Set("23")
 	case "bitrate":
-		a.CompValue.Set("4000")
+		defaultBR := 4000
+		if info := a.VideoInfo.Peek(); info != nil {
+			if src := media.SourceVideoBitrateKbps(*info); src != nil && *src > 0 {
+				suggested := int(math.Floor(*src * 0.7))
+				if suggested < 64 {
+					suggested = 64
+				}
+				if suggested < defaultBR {
+					defaultBR = suggested
+				}
+			}
+		}
+		a.CompValue.Set(strconv.Itoa(defaultBR))
 	case "size":
 		a.CompValue.Set("100")
 	case "percent":
@@ -2869,6 +3513,71 @@ func (a *AppState) OnCompressionModeChanged() {
 		a.CompValue.Set("")
 	}
 	a.UpdateCompressionEstimate()
+}
+
+func buildCompressionRetryOptions(opts media.ExportOptions, settings CompressionSettings, info media.VideoInfo, gpu media.GPUInfo, prevSize int64) (media.ExportOptions, bool) {
+	if info.SourceBytes <= 0 || info.Duration <= 0 || prevSize <= 0 {
+		return opts, false
+	}
+
+	retry := opts
+	retryAudioKbps := settings.EffectiveAudioKbps
+	srcTotalKbps := float64(info.SourceBytes) * 8.0 / info.Duration / 1000.0
+	budgetKbps := srcTotalKbps*0.92 - retryAudioKbps
+	if budgetKbps < 128 && retry.IncludeAudio && retryAudioKbps > 96 {
+		retry.CopyAudio = false
+		retry.AudioBitrateKbps = 96
+		retryAudioKbps = 96
+		budgetKbps = srcTotalKbps*0.92 - retryAudioKbps
+	}
+
+	usedGPU := opts.UseGPU && gpu.Available() && gpu.EncoderFor(opts.Encoder) != ""
+	usedBitrateCap := opts.VideoBitrateKbps != nil || !usedGPU || gpu.Backend == media.GPUNVENC || media.GPUPrefersBitrateCap(info, opts, gpu)
+
+	targetKbps := budgetKbps
+	if usedBitrateCap {
+		scale := float64(info.SourceBytes) / float64(prevSize) * 0.90
+		if opts.VideoBitrateKbps != nil {
+			scaled := *opts.VideoBitrateKbps * scale
+			if scaled < targetKbps {
+				targetKbps = scaled
+			}
+		} else if opts.MaxVideoBitrateKbps != nil {
+			scaled := *opts.MaxVideoBitrateKbps * scale
+			if scaled < targetKbps {
+				targetKbps = scaled
+			}
+		}
+		if usedGPU {
+			retry.UseGPU = false
+			if retry.Preset == "slow" {
+				retry.Preset = "medium"
+			}
+		}
+	} else if opts.MaxVideoBitrateKbps != nil && *opts.MaxVideoBitrateKbps < targetKbps {
+		targetKbps = *opts.MaxVideoBitrateKbps
+	}
+
+	if targetKbps < 64 && retry.IncludeAudio && retryAudioKbps > 64 {
+		retry.CopyAudio = false
+		retry.AudioBitrateKbps = 64
+		retryAudioKbps = 64
+		targetKbps = srcTotalKbps*0.92 - retryAudioKbps
+	}
+	if targetKbps < 64 {
+		return retry, false
+	}
+
+	br := math.Floor(targetKbps)
+	if br < 64 {
+		br = 64
+	}
+	retry.VideoBitrateKbps = &br
+	retry.MaxVideoBitrateKbps = &br
+	if !retry.UseGPU || !gpu.Available() {
+		retry.TwoPass = true
+	}
+	return retry, true
 }
 
 func (a *AppState) RunCompression() {
@@ -2889,14 +3598,28 @@ func (a *AppState) RunCompression() {
 	if outDir == "" {
 		outDir = filepath.Dir(path)
 	}
-	preventIncrease := a.SettingsPreventSizeIncrease.Peek()
 
-	ctx := a.beginExport("正在压缩视频", outDir)
+	ctx := a.beginExport("压缩视频", "正在压缩视频", outDir)
 	a.CompStatus.Set("正在压缩视频…")
 	infoCopy := *info
+	if infoCopy.SourceBytes <= 0 {
+		if st, statErr := os.Stat(path); statErr == nil && st.Size() > 0 {
+			infoCopy.SourceBytes = st.Size()
+		}
+	}
+	useGPU := a.UseGPU.Peek()
+	gpuInfo := a.GPUInfo.Peek()
 
 	go func() {
 		defer a.post(a.finishExport)
+		if err := os.MkdirAll(outDir, 0o755); err != nil {
+			a.markExportTask(TaskFailed, err.Error())
+			a.post(func() {
+				a.CompStatus.Set(err.Error())
+				a.StatusText.Set(err.Error())
+			})
+			return
+		}
 		ext := "mp4"
 		if settings.Format == "mkv" || settings.Format == "mov" {
 			ext = settings.Format
@@ -2905,7 +3628,33 @@ func (a *AppState) RunCompression() {
 		outPath := media.UniquePath(outDir, stem+"_compressed."+ext)
 		a.post(func() { a.exportTarget.Set(outPath) })
 
-		baseOpts := media.ExportOptions{
+		runAttempt := func(opts media.ExportOptions) (string, int64, error) {
+			partialPath := filepath.Join(outDir, fmt.Sprintf(".acaycut-%d.%s", time.Now().UnixNano(), ext))
+			opts.Input = path
+			opts.Destination = partialPath
+			opts.Info = infoCopy
+			opts.Segment = media.NewSegment(0, "完整视频", 0, infoCopy.Duration)
+			opts.GPU = gpuInfo
+			opts.Progress = func(p float64) {
+				a.post(func() { a.ExportProgress.Set(p) })
+			}
+			if err := media.Export(ctx, opts); err != nil {
+				_ = os.Remove(partialPath)
+				return "", 0, err
+			}
+			st, statErr := os.Stat(partialPath)
+			if statErr != nil {
+				_ = os.Remove(partialPath)
+				return "", 0, statErr
+			}
+			if st.Size() <= 0 {
+				_ = os.Remove(partialPath)
+				return "", 0, errors.New("压缩输出文件为空。")
+			}
+			return partialPath, st.Size(), nil
+		}
+
+		opts := media.ExportOptions{
 			Quality:               settings.Quality,
 			Format:                settings.Format,
 			VideoBitrateKbps:      settings.VideoBitrate,
@@ -2913,112 +3662,85 @@ func (a *AppState) RunCompression() {
 			MaxEdge:               settings.MaxEdge,
 			MaxFPS:                settings.MaxFPS,
 			AudioBitrateKbps:      settings.AudioBitrate,
+			AudioChannels:         settings.AudioChannels,
 			Encoder:               settings.Encoder,
 			Preset:                settings.Preset,
+			Tune:                  settings.Tune,
+			Deinterlace:           settings.Deinterlace,
+			TwoPass:               settings.TwoPass,
 			IncludeAudio:          settings.IncludeAudio,
+			CopyAudio:             settings.CopyAudio,
+			PreserveSubtitles:     settings.PreserveSubtitles,
 			PreserveDisplayAspect: true,
-			UseGPU:                a.UseGPU.Peek(),
-			GPU:                   a.GPUInfo.Peek(),
+			UseGPU:                useGPU,
 		}
 
-		partialPath, size, err := a.exportFullVideoTemp(ctx, path, outDir, infoCopy, baseOpts)
-		retried := false
-
-		// Post-encode size guard: if output did not shrink, retry once with a tightened CPU target bitrate.
-		if err == nil && preventIncrease && infoCopy.SourceBytes > 0 && size >= infoCopy.SourceBytes && settings.Mode != "bitrate" {
-			retryRatio := 0.85
-			switch settings.Mode {
-			case "high":
-				retryRatio = 0.82
-			case "medium":
-				retryRatio = 0.66
-			case "small":
-				retryRatio = 0.46
-			case "crf":
-				retryRatio = 0.86
-			case "size", "percent":
-				if settings.EstimatedBytes != nil && *settings.EstimatedBytes > 0 {
-					retryRatio = clampF(float64(*settings.EstimatedBytes)/float64(infoCopy.SourceBytes)*0.94, 0.1, 0.88)
-				}
-			}
-			targetBytes := float64(infoCopy.SourceBytes) * retryRatio
-			audioBPS := effectiveAudioBitrateBPS(infoCopy, settings.IncludeAudio, settings.AudioBitrate)
-			retryKbps := (targetBytes*8.0/math.Max(0.1, infoCopy.Duration)*0.94 - audioBPS) / 1000.0
-			if retryKbps >= 64 {
-				retried = true
-				retryMaxKbps := retryKbps * 1.15
-				retryOpts := baseOpts
-				retryOpts.UseGPU = false
-				retryOpts.VideoBitrateKbps = &retryKbps
-				retryOpts.MaxVideoBitrateKbps = &retryMaxKbps
-				a.post(func() {
-					a.exportTitle.Set("首次输出未小于原文件，正在自动收紧码率重试…")
-					a.CompStatus.Set("首次输出未小于原文件，正在使用 CPU 自动收紧码率重试…")
-					a.ExportProgress.Set(0)
-				})
-				retryPath, retrySize, retryErr := a.exportFullVideoTemp(ctx, path, outDir, infoCopy, retryOpts)
-				if retryErr != nil {
-					_ = os.Remove(partialPath)
-					partialPath = ""
-					err = retryErr
-				} else if retrySize < size {
-					_ = os.Remove(partialPath)
-					partialPath = retryPath
-					size = retrySize
-				} else {
-					_ = os.Remove(retryPath)
-				}
-			}
-		}
-
-		if err == nil && preventIncrease && infoCopy.SourceBytes > 0 && size >= infoCopy.SourceBytes && settings.Mode != "bitrate" {
+		partialPath, size, err := runAttempt(opts)
+		if err == nil && infoCopy.SourceBytes > 0 && size >= infoCopy.SourceBytes {
 			_ = os.Remove(partialPath)
-			a.markExportTask(TaskDone, "输出未小于原文件，已取消保存")
-			a.post(func() {
-				msg := fmt.Sprintf("压缩结果未小于原文件（原 %s），已取消保存；源视频保持不变。建议改用 HEVC 编码、降低分辨率或选择「体积优先」。",
-					media.FormatBytes(infoCopy.SourceBytes))
-				a.CompStatus.Set(msg)
-				a.StatusText.Set(msg)
-			})
-			return
-		}
-
-		if err == nil {
-			if renameErr := os.Rename(partialPath, outPath); renameErr != nil {
-				_ = os.Remove(partialPath)
-				err = renameErr
+			partialPath = ""
+			if retryOpts, ok := buildCompressionRetryOptions(opts, settings, infoCopy, gpuInfo, size); ok {
+				a.post(func() {
+					a.ExportProgress.Set(0)
+					a.exportTitle.Set("正在收紧码率重新压缩")
+					a.CompStatus.Set("首次输出未小于源文件，正在收紧码率重试…")
+				})
+				partialPath, size, err = runAttempt(retryOpts)
 			}
 		}
 
 		if err != nil {
+			if partialPath != "" {
+				_ = os.Remove(partialPath)
+			}
 			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
 				a.markExportTask(TaskCancelled, "压缩已取消")
 			} else {
 				a.markExportTask(TaskFailed, err.Error())
 			}
-		} else {
-			a.markExportTask(TaskDone, "已完成")
-		}
-		a.post(func() {
-			if err != nil {
-				if errors.Is(err, context.Canceled) {
+			a.post(func() {
+				if errors.Is(err, context.Canceled) || ctx.Err() != nil {
 					a.CompStatus.Set("压缩已取消；源视频保持不变。")
 					a.StatusText.Set("压缩已取消。")
 				} else {
 					a.CompStatus.Set(err.Error())
 					a.StatusText.Set(err.Error())
 				}
-				return
+			})
+			return
+		}
+
+		if infoCopy.SourceBytes > 0 && size >= infoCopy.SourceBytes {
+			if partialPath != "" {
+				_ = os.Remove(partialPath)
 			}
+			a.markExportTask(TaskDone, "输出体积未小于源文件，已删除临时输出")
+			a.post(func() {
+				msg := "源视频已高度压缩，压缩输出未小于源文件，已删除临时输出；源视频保持不变。可尝试“均衡”“体积优先”、指定目标大小或改用智能瘦身。"
+				a.CompStatus.Set(msg)
+				a.StatusText.Set(msg)
+			})
+			return
+		}
+
+		finalOut, renameErr := commitPartialFile(partialPath, outPath)
+		if renameErr != nil {
+			a.markExportTask(TaskFailed, renameErr.Error())
+			a.post(func() {
+				a.CompStatus.Set(renameErr.Error())
+				a.StatusText.Set(renameErr.Error())
+			})
+			return
+		}
+		outPath = finalOut
+
+		a.markExportTask(TaskDone, "已完成")
+		a.post(func() {
 			saved := 0.0
 			if infoCopy.SourceBytes > 0 {
 				saved = 100.0 * (1.0 - float64(size)/float64(infoCopy.SourceBytes))
 			}
-			suffixNote := ""
-			if retried {
-				suffixNote = " · 已自动收紧码率"
-			}
-			msg := fmt.Sprintf("完成：%s · %s%s（%s）", media.FormatBytes(size), formatSaved(saved), suffixNote, filepath.Base(outPath))
+			msg := fmt.Sprintf("完成：%s · %s（%s）", media.FormatBytes(size), formatSaved(saved), filepath.Base(outPath))
 			a.lastExportPath.Set(outPath)
 			a.CompStatus.Set(msg)
 			a.StatusText.Set(msg)
@@ -3027,15 +3749,74 @@ func (a *AppState) RunCompression() {
 }
 
 func (a *AppState) InvalidateSlimPlan() {
+	atomic.AddUint64(&a.slimRunSeq, 1)
 	a.cancelField(&a.slimCancel)
+	a.cancelField(&a.slimScanFrameCancel)
+	a.SlimConfirmOpen.Set(false)
 	a.SlimPlan.Set(nil)
 	a.SlimRunning.Set(false)
+	a.SlimProgress.Set(0)
+	a.SlimScan.Set(nil)
+	a.SlimScanFrame.Set(nil)
+	a.SlimStatus.Set("")
 	a.SlimAnalysis.Set("设置已更改，请重新分析。")
 }
 
+func (a *AppState) updateSlimScanPreviewFrame(runSeq uint64, path string, ts float64) {
+	if atomic.LoadUint64(&a.slimRunSeq) != runSeq || !a.SlimRunning.Peek() || a.InputPath.Peek() != path {
+		return
+	}
+	if a.SlimScanFrame.Peek() == nil || math.Abs(ts-a.lastScanFrameTs) > 0.2 {
+		if bmp := a.NearestFilmFrame(ts); bmp != nil {
+			a.SlimScanFrame.Set(bmp)
+		}
+	}
+	now := time.Now()
+	if math.Abs(ts-a.lastScanFrameTs) < 0.15 && now.Sub(a.lastScanFrameAt) < 250*time.Millisecond {
+		return
+	}
+	if now.Sub(a.lastScanFrameAt) < 160*time.Millisecond {
+		return
+	}
+	a.lastScanFrameAt = now
+	a.lastScanFrameTs = ts
+
+	a.cancelField(&a.slimScanFrameCancel)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	a.setCancel(&a.slimScanFrameCancel, cancel)
+
+	go func() {
+		jpegBytes, err := media.ExtractPreviewJPEG(ctx, path, ts, 960, 540)
+		if err != nil || ctx.Err() != nil || len(jpegBytes) == 0 {
+			return
+		}
+		bmp, err := ui.DecodeBitmap(jpegBytes)
+		if err != nil || ctx.Err() != nil {
+			return
+		}
+		a.post(func() {
+			if atomic.LoadUint64(&a.slimRunSeq) != runSeq || !a.SlimRunning.Peek() || a.InputPath.Peek() != path {
+				return
+			}
+			a.SlimScanFrame.Set(bmp)
+		})
+	}()
+}
+
 func (a *AppState) ToggleAnalyzeSlim() {
+	a.SlimConfirmOpen.Set(false)
 	if a.SlimRunning.Peek() {
+		atomic.AddUint64(&a.slimRunSeq, 1)
 		a.cancelField(&a.slimCancel)
+		a.cancelField(&a.slimScanFrameCancel)
+		a.SlimRunning.Set(false)
+		a.SlimProgress.Set(0)
+		a.SlimScan.Set(nil)
+		a.SlimScanFrame.Set(nil)
+		a.SlimAnalysis.Set("分析已取消。")
+		return
+	}
+	if a.ExportRunning.Peek() {
 		return
 	}
 	path := a.InputPath.Peek()
@@ -3043,6 +3824,7 @@ func (a *AppState) ToggleAnalyzeSlim() {
 	if path == "" || info == nil {
 		return
 	}
+	a.ensureSlimFilmstripLoaded()
 	profileIdx := 1
 	switch a.SlimProfile.Peek() {
 	case "保真":
@@ -3056,25 +3838,65 @@ func (a *AppState) ToggleAnalyzeSlim() {
 	}
 	format := strings.ToLower(a.SlimFormat.Peek())
 
+	runSeq := atomic.AddUint64(&a.slimRunSeq, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	a.setCancel(&a.slimCancel, cancel)
 	a.SlimRunning.Set(true)
 	a.SlimProgress.Set(0)
 	a.SlimPlan.Set(nil)
-	a.SlimAnalysis.Set("正在采样 7 处画面并比较 SSIM 画质…")
+	a.SlimScan.Set(nil)
+	a.SlimScanFrame.Set(nil)
+	a.SlimStatus.Set("")
+	a.lastScanFrameAt = time.Time{}
+	a.lastScanFrameTs = -1
+	a.SlimAnalysis.Set("正在抽样分析画面并比较 SSIM 画质…")
 	infoCopy := *info
 	useGPU := a.UseGPU.Peek()
 	gpuInfo := a.GPUInfo.Peek()
+	maxWorkers := parseParallelTasksLabel(a.MaxParallelTasks.Peek())
+
+	slimAudioKbps := slimAudioBaseBitrateKbps(infoCopy)
+	slimCopyAudio := shouldCopySlimAudio(infoCopy, format, slimAudioKbps)
 
 	go func() {
-		plan, err := media.AnalyzeSlimming(ctx, path, infoCopy, profileIdx, encoder, format == "mkv", useGPU, gpuInfo, func(done, total int) {
-			a.post(func() { a.SlimProgress.Set(float64(done) / math.Max(1, float64(total))) })
+		plan, err := media.AnalyzeSlimmingWithScan(ctx, path, infoCopy, profileIdx, encoder, slimCopyAudio, useGPU, gpuInfo, maxWorkers, func(done, total int) {
+			a.post(func() {
+				if atomic.LoadUint64(&a.slimRunSeq) != runSeq || !a.SlimRunning.Peek() {
+					return
+				}
+				a.SlimProgress.Set(float64(done) / math.Max(1, float64(total)))
+			})
+		}, func(partial media.SlimmingPlan) {
+			a.post(func() {
+				if atomic.LoadUint64(&a.slimRunSeq) != runSeq || !a.SlimRunning.Peek() {
+					return
+				}
+				a.SlimAnalysis.Set(formatSlimPartialSummary(partial, infoCopy.SourceBytes))
+			})
+		}, func(ev media.SlimScanEvent) {
+			a.post(func() {
+				if atomic.LoadUint64(&a.slimRunSeq) != runSeq || !a.SlimRunning.Peek() || a.InputPath.Peek() != path {
+					return
+				}
+				evCopy := ev
+				a.SlimScan.Set(&evCopy)
+				if ev.ActiveSampleIdx >= 0 {
+					a.updateSlimScanPreviewFrame(runSeq, path, ev.ActiveTimestamp)
+				}
+			})
 		})
 		a.post(func() {
+			if atomic.LoadUint64(&a.slimRunSeq) != runSeq {
+				return
+			}
 			a.SlimRunning.Set(false)
 			a.SlimProgress.Set(0)
 			a.clearCancel(&a.slimCancel)
+			a.cancelField(&a.slimScanFrameCancel)
+			// Restore normal video preview frame when scan finishes or is cancelled.
+			a.SlimScanFrame.Set(nil)
 			if err != nil {
+				a.SlimScan.Set(nil)
 				if errors.Is(err, context.Canceled) {
 					a.SlimAnalysis.Set("分析已取消。")
 				} else {
@@ -3084,22 +3906,209 @@ func (a *AppState) ToggleAnalyzeSlim() {
 			}
 			planCopy := plan
 			a.SlimPlan.Set(&planCopy)
-			saving := 0.0
-			if infoCopy.SourceBytes > 0 {
-				saving = 100.0 * (1.0 - float64(plan.EstimatedBytes)/float64(infoCopy.SourceBytes))
-			}
-			if plan.MinimumSSIM > 0 {
-				extra := ""
-				if plan.SquarePixels {
-					extra = fmt.Sprintf(" · 输出 %d × %d 方形像素", plan.OutputWidth, plan.OutputHeight)
-				}
-				a.SlimAnalysis.Set(fmt.Sprintf("建议 CRF %d · 平均 SSIM %.4f · 最低样本 SSIM %.4f%s\n预计 %s，预计节省 %.1f%%。样本估算不保证完整视频的每一帧。",
-					plan.CRF, plan.AverageSSIM, plan.MinimumSSIM, extra, media.FormatBytes(plan.EstimatedBytes), saving))
-			} else {
-				a.SlimAnalysis.Set("样本没有找到满足所选保真标准的设置；分析已回退到高画质候选，暂不建议导出。")
-			}
+			a.SlimAnalysis.Set(formatSlimFinalSummary(plan, infoCopy.SourceBytes))
 		})
 	}()
+}
+
+type SlimAdvisory int
+
+const (
+	SlimAdvisoryRecommended SlimAdvisory = iota
+	SlimAdvisorySmallSaving
+	SlimAdvisoryLarger
+	SlimAdvisoryQualityFallback
+)
+
+type slimPlanAssessment struct {
+	Advisory       SlimAdvisory
+	NeedsConfirm   bool
+	SavingPct      float64
+	GrowthPct      float64
+	InlineHint     string
+	ConfirmTitle   string
+	ConfirmMessage string
+}
+
+type slimExportOutcome struct {
+	DeleteOutput bool
+	StatusMsg    string
+	TaskDetail   string
+}
+
+func assessSlimPlan(plan media.SlimmingPlan, sourceBytes int64) slimPlanAssessment {
+	if plan.MinimumSSIM <= 0 {
+		res := slimPlanAssessment{
+			Advisory:     SlimAdvisoryQualityFallback,
+			NeedsConfirm: true,
+			InlineHint:   fmt.Sprintf("样本未达到所选保真标准（已回退至 CRF %d），暂不建议瘦身；仍可点击下方按钮并在确认后导出。", plan.CRF),
+			ConfirmTitle: "样本未达保真标准，仍要导出？",
+		}
+		sizeDesc := ""
+		if sourceBytes > 0 && plan.EstimatedBytes > 0 {
+			res.SavingPct = 100.0 * (1.0 - float64(plan.EstimatedBytes)/float64(sourceBytes))
+			switch {
+			case plan.EstimatedBytes > sourceBytes:
+				res.GrowthPct = 100.0 * (float64(plan.EstimatedBytes)/float64(sourceBytes) - 1.0)
+				sizeDesc = fmt.Sprintf("预计输出约 %s，比源文件 %s 大 %.1f%%（约增加 %s）。",
+					media.FormatBytes(plan.EstimatedBytes), media.FormatBytes(sourceBytes), res.GrowthPct, media.FormatBytes(plan.EstimatedBytes-sourceBytes))
+			case plan.EstimatedBytes == sourceBytes:
+				sizeDesc = fmt.Sprintf("预计输出约 %s，与源文件体积基本持平。", media.FormatBytes(plan.EstimatedBytes))
+			default:
+				sizeDesc = fmt.Sprintf("预计输出约 %s（源文件 %s，预计%s）。",
+					media.FormatBytes(plan.EstimatedBytes), media.FormatBytes(sourceBytes), formatSaved(res.SavingPct))
+			}
+		} else if plan.EstimatedBytes > 0 {
+			sizeDesc = fmt.Sprintf("预计输出约 %s。", media.FormatBytes(plan.EstimatedBytes))
+		}
+		if sizeDesc != "" {
+			res.ConfirmMessage = fmt.Sprintf("所有采样档位均未达到所选画质目标的 SSIM 保真标准，分析已回退到高画质候选 CRF %d。\n%s\n\n继续导出可能导致画质未达所选保真标准，且体积可能无法明显缩小。确认后将按回退参数导出并保留输出文件（源文件保持不变）。",
+				plan.CRF, sizeDesc)
+		} else {
+			res.ConfirmMessage = fmt.Sprintf("所有采样档位均未达到所选画质目标的 SSIM 保真标准，分析已回退到高画质候选 CRF %d。\n\n继续导出可能导致画质未达所选保真标准，且体积可能无法明显缩小。确认后将按回退参数导出并保留输出文件（源文件保持不变）。",
+				plan.CRF)
+		}
+		return res
+	}
+
+	if sourceBytes <= 0 {
+		if !plan.ExpectedToShrink {
+			return slimPlanAssessment{
+				Advisory:     SlimAdvisoryLarger,
+				NeedsConfirm: true,
+				InlineHint:   "当前方案预计不会缩小体积，暂不建议瘦身；仍可点击下方按钮并在确认后导出。",
+				ConfirmTitle: "预计体积未缩小，仍要导出？",
+				ConfirmMessage: fmt.Sprintf("当前样本复核参数为 CRF %d（平均 SSIM %.4f，最低 %.4f），预计输出约 %s，预计不会小于源文件。\n\n继续重编码可能无法节省空间并引入额外画质损耗。确认后将按此参数导出并保留输出文件（源文件保持不变）。",
+					plan.CRF, plan.AverageSSIM, plan.MinimumSSIM, media.FormatBytes(plan.EstimatedBytes)),
+			}
+		}
+		return slimPlanAssessment{Advisory: SlimAdvisoryRecommended}
+	}
+
+	saving := 100.0 * (1.0 - float64(plan.EstimatedBytes)/float64(sourceBytes))
+	switch {
+	case !plan.ExpectedToShrink || plan.EstimatedBytes >= sourceBytes:
+		if plan.EstimatedBytes > sourceBytes {
+			growthPct := 100.0 * (float64(plan.EstimatedBytes)/float64(sourceBytes) - 1.0)
+			diffBytes := plan.EstimatedBytes - sourceBytes
+			return slimPlanAssessment{
+				Advisory:     SlimAdvisoryLarger,
+				NeedsConfirm: true,
+				SavingPct:    saving,
+				GrowthPct:    growthPct,
+				InlineHint:   fmt.Sprintf("当前方案预计比源文件大 %.1f%%（增加 %s），暂不建议瘦身；仍可点击下方按钮并在确认后导出。", growthPct, media.FormatBytes(diffBytes)),
+				ConfirmTitle: "预计输出大于源文件，仍要导出？",
+				ConfirmMessage: fmt.Sprintf("当前样本复核参数为 CRF %d（平均 SSIM %.4f，最低 %.4f）。\n预计输出约 %s，比源文件 %s 大 %.1f%%（约增加 %s）。\n\n源视频本身已高度压缩，继续重编码很可能导致体积变大并引入额外画质损耗。确认后将按此参数导出并保留输出文件（源文件保持不变）。",
+					plan.CRF, plan.AverageSSIM, plan.MinimumSSIM,
+					media.FormatBytes(plan.EstimatedBytes), media.FormatBytes(sourceBytes), growthPct, media.FormatBytes(diffBytes)),
+			}
+		}
+		return slimPlanAssessment{
+			Advisory:     SlimAdvisoryLarger,
+			NeedsConfirm: true,
+			SavingPct:    saving,
+			InlineHint:   "当前方案预计与源文件体积持平，暂不建议瘦身；仍可点击下方按钮并在确认后导出。",
+			ConfirmTitle: "预计体积未缩小，仍要导出？",
+			ConfirmMessage: fmt.Sprintf("当前样本复核参数为 CRF %d（平均 SSIM %.4f，最低 %.4f）。\n预计输出约 %s，与源文件 %s 基本持平，无法明显节省空间。\n\n继续重编码可能几乎不省空间并引入额外画质损耗。确认后将按此参数导出并保留输出文件（源文件保持不变）。",
+				plan.CRF, plan.AverageSSIM, plan.MinimumSSIM,
+				media.FormatBytes(plan.EstimatedBytes), media.FormatBytes(sourceBytes)),
+		}
+	case saving < 5:
+		savedBytes := sourceBytes - plan.EstimatedBytes
+		savedText := formatSaved(saving)
+		return slimPlanAssessment{
+			Advisory:     SlimAdvisorySmallSaving,
+			NeedsConfirm: true,
+			SavingPct:    saving,
+			InlineHint:   fmt.Sprintf("当前方案预计仅%s（约 %s，不足 5%%），暂不建议瘦身；仍可点击下方按钮并在确认后导出。", savedText, media.FormatBytes(savedBytes)),
+			ConfirmTitle: "预计节省不足 5%，仍要导出？",
+			ConfirmMessage: fmt.Sprintf("当前样本复核参数为 CRF %d（平均 SSIM %.4f，最低 %.4f）。\n预计输出约 %s（源文件 %s），预计仅%s（约减少 %s）。\n\n节省空间有限，且实际输出可能更接近源文件体积。确认后将按此参数导出并保留输出文件（源文件保持不变）。",
+				plan.CRF, plan.AverageSSIM, plan.MinimumSSIM,
+				media.FormatBytes(plan.EstimatedBytes), media.FormatBytes(sourceBytes), savedText, media.FormatBytes(savedBytes)),
+		}
+	default:
+		return slimPlanAssessment{
+			Advisory:  SlimAdvisoryRecommended,
+			SavingPct: saving,
+		}
+	}
+}
+
+func evaluateSlimExportOutcome(sourceBytes, outputBytes int64, outName string, forced bool) slimExportOutcome {
+	if sourceBytes <= 0 || outputBytes <= 0 {
+		if outputBytes > 0 {
+			return slimExportOutcome{
+				StatusMsg:  fmt.Sprintf("瘦身完成：%s（%s）", media.FormatBytes(outputBytes), outName),
+				TaskDetail: "已完成",
+			}
+		}
+		return slimExportOutcome{
+			StatusMsg:  fmt.Sprintf("瘦身完成（%s）", outName),
+			TaskDetail: "已完成",
+		}
+	}
+
+	saving := 100.0 * (1.0 - float64(outputBytes)/float64(sourceBytes))
+	if saving >= 5 {
+		return slimExportOutcome{
+			StatusMsg:  fmt.Sprintf("瘦身完成：%s · 实际节省 %.1f%%（%s）", media.FormatBytes(outputBytes), saving, outName),
+			TaskDetail: "已完成",
+		}
+	}
+
+	if forced {
+		switch {
+		case outputBytes > sourceBytes:
+			growthPct := 100.0 * (float64(outputBytes)/float64(sourceBytes) - 1.0)
+			return slimExportOutcome{
+				StatusMsg:  fmt.Sprintf("已按确认导出：%s（比源文件大 %.1f%%，已保留输出：%s）", media.FormatBytes(outputBytes), growthPct, outName),
+				TaskDetail: fmt.Sprintf("已保留输出（比源文件大 %.1f%%）", growthPct),
+			}
+		case outputBytes == sourceBytes:
+			return slimExportOutcome{
+				StatusMsg:  fmt.Sprintf("已按确认导出：%s（与源文件体积持平，已保留输出：%s）", media.FormatBytes(outputBytes), outName),
+				TaskDetail: "已保留输出（与源文件持平）",
+			}
+		default:
+			savedText := formatSaved(saving)
+			return slimExportOutcome{
+				StatusMsg:  fmt.Sprintf("已按确认导出：%s · 实际%s（不足 5%%，已保留输出：%s）", media.FormatBytes(outputBytes), savedText, outName),
+				TaskDetail: fmt.Sprintf("已保留输出（实际%s）", savedText),
+			}
+		}
+	}
+
+	switch {
+	case outputBytes > sourceBytes:
+		growthPct := 100.0 * (float64(outputBytes)/float64(sourceBytes) - 1.0)
+		return slimExportOutcome{
+			DeleteOutput: true,
+			StatusMsg:    fmt.Sprintf("实际输出 %s（比源文件大 %.1f%%，与预计不符），已删除临时输出；源视频保持不变。", media.FormatBytes(outputBytes), growthPct),
+			TaskDetail:   fmt.Sprintf("实际输出 %s（比源文件大 %.1f%%），已删除临时输出", media.FormatBytes(outputBytes), growthPct),
+		}
+	case outputBytes == sourceBytes:
+		return slimExportOutcome{
+			DeleteOutput: true,
+			StatusMsg:    fmt.Sprintf("实际输出 %s（与源文件持平，与预计不符），已删除临时输出；源视频保持不变。", media.FormatBytes(outputBytes)),
+			TaskDetail:   fmt.Sprintf("实际输出 %s（与源文件持平），已删除临时输出", media.FormatBytes(outputBytes)),
+		}
+	default:
+		savedText := formatSaved(saving)
+		return slimExportOutcome{
+			DeleteOutput: true,
+			StatusMsg:    fmt.Sprintf("实际输出 %s（实际%s，不足 5%%，与预计不符），已删除临时输出；源视频保持不变。", media.FormatBytes(outputBytes), savedText),
+			TaskDetail:   fmt.Sprintf("实际输出 %s（实际%s，不足 5%%），已删除临时输出", media.FormatBytes(outputBytes), savedText),
+		}
+	}
+}
+
+func (a *AppState) slimAssessmentTracked() (slimPlanAssessment, bool) {
+	info := a.VideoInfo.Get()
+	plan := a.SlimPlan.Get()
+	if info == nil || plan == nil {
+		return slimPlanAssessment{}, false
+	}
+	return assessSlimPlan(*plan, info.SourceBytes), true
 }
 
 func (a *AppState) CanExportSlim() bool {
@@ -3108,18 +4117,48 @@ func (a *AppState) CanExportSlim() bool {
 	}
 	info := a.VideoInfo.Get()
 	plan := a.SlimPlan.Get()
-	if info == nil || plan == nil || !plan.ExpectedToShrink || plan.MinimumSSIM <= 0 {
-		return false
-	}
-	if info.SourceBytes <= 0 {
-		return true
-	}
-	saving := 100.0 * (1.0 - float64(plan.EstimatedBytes)/float64(info.SourceBytes))
-	return saving >= 5
+	return info != nil && plan != nil
 }
 
 func (a *AppState) RunSlimExport() {
-	if a.ExportRunning.Peek() {
+	if a.ExportRunning.Peek() || a.SlimRunning.Peek() {
+		return
+	}
+	path := a.InputPath.Peek()
+	info := a.VideoInfo.Peek()
+	if path == "" || info == nil {
+		return
+	}
+	plan := a.SlimPlan.Peek()
+	if plan == nil {
+		msg := "请先点击“分析画面与体积”完成分析后再导出。"
+		a.SlimStatus.Set(msg)
+		a.StatusText.Set(msg)
+		return
+	}
+	assessment := assessSlimPlan(*plan, info.SourceBytes)
+	if assessment.NeedsConfirm {
+		a.SlimConfirmTitle.Set(assessment.ConfirmTitle)
+		a.SlimConfirmBody.Set(assessment.ConfirmMessage)
+		a.SlimConfirmOpen.Set(true)
+		return
+	}
+	a.startSlimExport(false)
+}
+
+func (a *AppState) ConfirmSlimExport() {
+	a.SlimConfirmOpen.Set(false)
+	if a.ExportRunning.Peek() || a.SlimRunning.Peek() {
+		return
+	}
+	if a.InputPath.Peek() == "" || a.VideoInfo.Peek() == nil || a.SlimPlan.Peek() == nil {
+		return
+	}
+	a.startSlimExport(true)
+}
+
+func (a *AppState) startSlimExport(forced bool) {
+	if a.ExportRunning.Peek() || a.SlimRunning.Peek() {
 		return
 	}
 	path := a.InputPath.Peek()
@@ -3141,26 +4180,34 @@ func (a *AppState) RunSlimExport() {
 		format = "mp4"
 	}
 
-	ctx := a.beginExport("正在进行视频瘦身", outDir)
-	a.SlimStatus.Set("正在按采样建议进行瘦身…")
+	ctx := a.beginExport("智能瘦身", "正在进行视频瘦身", outDir)
+	if forced {
+		a.SlimStatus.Set("正在按已确认的参数进行瘦身导出…")
+	} else {
+		a.SlimStatus.Set("正在按采样建议进行瘦身…")
+	}
 	infoCopy := *info
 	planCopy := *plan
+
+	slimAudioKbps := slimAudioBaseBitrateKbps(infoCopy)
+	slimCopyAudio := shouldCopySlimAudio(infoCopy, format, slimAudioKbps)
 
 	go func() {
 		defer a.post(a.finishExport)
 		outPath, size, err := a.exportFullVideo(ctx, path, outDir, "_slim", infoCopy, media.ExportOptions{
 			Quality:           planCopy.CRF,
 			Format:            format,
-			AudioBitrateKbps:  160,
+			AudioBitrateKbps:  slimAudioKbps,
 			Encoder:           encoder,
 			Preset:            "medium",
 			IncludeAudio:      true,
-			CopyAudio:         format == "mkv",
-			PreserveSubtitles: format == "mkv",
+			CopyAudio:         slimCopyAudio,
+			PreserveSubtitles: len(infoCopy.SubtitleStreams) > 0,
 			OutputWidth:       planCopy.OutputWidth,
 			OutputHeight:      planCopy.OutputHeight,
 			SquarePixels:      planCopy.SquarePixels,
 		})
+		var outcome slimExportOutcome
 		if err != nil {
 			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
 				a.markExportTask(TaskCancelled, "瘦身已取消")
@@ -3168,15 +4215,8 @@ func (a *AppState) RunSlimExport() {
 				a.markExportTask(TaskFailed, err.Error())
 			}
 		} else {
-			saving := 0.0
-			if infoCopy.SourceBytes > 0 {
-				saving = 100.0 * (1.0 - float64(size)/float64(infoCopy.SourceBytes))
-			}
-			if saving < 5 {
-				a.markExportTask(TaskDone, "实际节省不足 5%，已删除临时输出")
-			} else {
-				a.markExportTask(TaskDone, "已完成")
-			}
+			outcome = evaluateSlimExportOutcome(infoCopy.SourceBytes, size, filepath.Base(outPath), forced)
+			a.markExportTask(TaskDone, outcome.TaskDetail)
 		}
 		a.post(func() {
 			if err != nil {
@@ -3189,26 +4229,20 @@ func (a *AppState) RunSlimExport() {
 				}
 				return
 			}
-			saving := 0.0
-			if infoCopy.SourceBytes > 0 {
-				saving = 100.0 * (1.0 - float64(size)/float64(infoCopy.SourceBytes))
-			}
-			if saving < 5 {
+			if outcome.DeleteOutput {
 				_ = os.Remove(outPath)
-				msg := "实际节省不足 5%，已删除临时输出；源视频保持不变。"
-				a.SlimStatus.Set(msg)
-				a.StatusText.Set(msg)
+				a.SlimStatus.Set(outcome.StatusMsg)
+				a.StatusText.Set(outcome.StatusMsg)
 				return
 			}
-			msg := fmt.Sprintf("瘦身完成：%s · 节省 %.1f%%（%s）", media.FormatBytes(size), saving, filepath.Base(outPath))
 			a.lastExportPath.Set(outPath)
-			a.SlimStatus.Set(msg)
-			a.StatusText.Set(msg)
+			a.SlimStatus.Set(outcome.StatusMsg)
+			a.StatusText.Set(outcome.StatusMsg)
 		})
 	}()
 }
 
-func (a *AppState) exportFullVideoTemp(ctx context.Context, input, outDir string, info media.VideoInfo, opts media.ExportOptions) (string, int64, error) {
+func (a *AppState) exportFullVideo(ctx context.Context, input, outDir, suffix string, info media.VideoInfo, opts media.ExportOptions) (string, int64, error) {
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return "", 0, err
 	}
@@ -3216,12 +4250,17 @@ func (a *AppState) exportFullVideoTemp(ctx context.Context, input, outDir string
 	if opts.Format == "mkv" || opts.Format == "mov" {
 		ext = opts.Format
 	}
+	stem := strings.TrimSuffix(filepath.Base(input), filepath.Ext(input))
+	outPath := media.UniquePath(outDir, stem+suffix+"."+ext)
+	a.post(func() { a.exportTarget.Set(outPath) })
 	partialPath := filepath.Join(outDir, fmt.Sprintf(".acaycut-%d.%s", time.Now().UnixNano(), ext))
 
 	opts.Input = input
 	opts.Destination = partialPath
 	opts.Info = info
 	opts.Segment = media.NewSegment(0, "完整视频", 0, info.Duration)
+	opts.UseGPU = a.UseGPU.Peek()
+	opts.GPU = a.GPUInfo.Peek()
 	opts.Progress = func(p float64) {
 		a.post(func() { a.ExportProgress.Set(p) })
 	}
@@ -3230,33 +4269,16 @@ func (a *AppState) exportFullVideoTemp(ctx context.Context, input, outDir string
 		_ = os.Remove(partialPath)
 		return "", 0, err
 	}
-	st, err := os.Stat(partialPath)
-	if err != nil {
-		return partialPath, 0, nil
-	}
-	return partialPath, st.Size(), nil
-}
-
-func (a *AppState) exportFullVideo(ctx context.Context, input, outDir, suffix string, info media.VideoInfo, opts media.ExportOptions) (string, int64, error) {
-	ext := "mp4"
-	if opts.Format == "mkv" || opts.Format == "mov" {
-		ext = opts.Format
-	}
-	stem := strings.TrimSuffix(filepath.Base(input), filepath.Ext(input))
-	outPath := media.UniquePath(outDir, stem+suffix+"."+ext)
-	a.post(func() { a.exportTarget.Set(outPath) })
-	opts.UseGPU = a.UseGPU.Peek()
-	opts.GPU = a.GPUInfo.Peek()
-
-	partialPath, size, err := a.exportFullVideoTemp(ctx, input, outDir, info, opts)
+	finalOut, err := commitPartialFile(partialPath, outPath)
 	if err != nil {
 		return "", 0, err
 	}
-	if err := os.Rename(partialPath, outPath); err != nil {
-		_ = os.Remove(partialPath)
-		return "", 0, err
+	outPath = finalOut
+	st, err := os.Stat(outPath)
+	if err != nil {
+		return outPath, 0, nil
 	}
-	return outPath, size, nil
+	return outPath, st.Size(), nil
 }
 
 func (a *AppState) setCancel(slot *context.CancelFunc, fn context.CancelFunc) {
@@ -3333,6 +4355,79 @@ func parseAudioRate(label string) int {
 		return 128
 	}
 	return v
+}
+
+func parseCompTune(label string) string {
+	switch strings.TrimSpace(label) {
+	case "实拍 / 电影":
+		return "film"
+	case "动画 / 录屏":
+		return "animation"
+	case "胶片噪点":
+		return "grain"
+	case "轻量解码":
+		return "fastdecode"
+	default:
+		return ""
+	}
+}
+
+func parseDeinterlaceLabel(label string) string {
+	switch strings.TrimSpace(label) {
+	case "关闭":
+		return "off"
+	case "强制反交错":
+		return "on"
+	default:
+		return "auto"
+	}
+}
+
+func effectiveOutputDimensions(info media.VideoInfo, maxEdge int) (int, int) {
+	w := float64(info.Width)
+	h := float64(info.Height)
+	if w <= 0 || h <= 0 {
+		return 0, 0
+	}
+	if info.SampleAspectRatio > 0 && math.Abs(info.SampleAspectRatio-1) > 0.01 {
+		w *= info.SampleAspectRatio
+	}
+	if maxEdge > 0 && math.Max(w, h) > float64(maxEdge) {
+		scale := float64(maxEdge) / math.Max(w, h)
+		w *= scale
+		h *= scale
+	}
+	outW := max(2, int(math.Floor(w/2))*2)
+	outH := max(2, int(math.Floor(h/2))*2)
+	return outW, outH
+}
+
+func slimAudioBaseBitrateKbps(info media.VideoInfo) int {
+	// Multi-track exports scale per track inside media.buildAudioExportArgs from a stereo base rate.
+	if len(info.AudioStreams) > 1 {
+		return 160
+	}
+	rec, _ := media.RecommendedAudioBitrateKbps(160, info.AudioChannels, false)
+	return rec
+}
+
+func shouldCopySlimAudio(info media.VideoInfo, format string, targetAudioKbps int) bool {
+	if !info.CanCopyAudio(format) {
+		return false
+	}
+	if format == "mkv" {
+		return true
+	}
+	if len(info.AudioStreams) > 1 {
+		for _, st := range info.AudioStreams {
+			trackTarget, _ := media.RecommendedAudioBitrateKbps(160, st.Channels, false)
+			if st.Bitrate == nil || *st.Bitrate <= 0 || *st.Bitrate/1000.0 > float64(trackTarget) {
+				return false
+			}
+		}
+		return true
+	}
+	return info.AudioBitrate != nil && *info.AudioBitrate > 0 && *info.AudioBitrate/1000.0 <= float64(targetAudioKbps)
 }
 
 func parseIntRange(text string, fallback, minVal, maxVal int, label string) (int, error) {
@@ -3422,9 +4517,76 @@ func formatShortNum(v float64) string {
 	return s
 }
 
+func formatSlimPartialSummary(partial media.SlimmingPlan, sourceBytes int64) string {
+	saving := 0.0
+	if sourceBytes > 0 {
+		saving = 100.0 * (1.0 - float64(partial.EstimatedBytes)/float64(sourceBytes))
+	}
+	if sourceBytes > 0 && saving >= 0.1 {
+		return fmt.Sprintf("初步评估 CRF %d · 平均 SSIM %.4f · 预计 %s（节省 %.1f%%），正在复核导出档位…",
+			partial.CRF, partial.AverageSSIM, media.FormatBytes(partial.EstimatedBytes), saving)
+	}
+	return fmt.Sprintf("初步评估 CRF %d · 平均 SSIM %.4f · 预计 %s，正在复核导出档位…",
+		partial.CRF, partial.AverageSSIM, media.FormatBytes(partial.EstimatedBytes))
+}
+
+func formatSlimFinalSummary(plan media.SlimmingPlan, sourceBytes int64) string {
+	if plan.MinimumSSIM <= 0 {
+		if sourceBytes > 0 && plan.EstimatedBytes > 0 {
+			switch {
+			case plan.EstimatedBytes > sourceBytes:
+				growthPct := 100.0 * (float64(plan.EstimatedBytes)/float64(sourceBytes) - 1.0)
+				return fmt.Sprintf("样本未达到所选保真标准，已回退到高画质候选 CRF %d（暂不建议瘦身）。\n预计 %s（不小于源文件 %s，预计变大 %.1f%%，增加 %s）。",
+					plan.CRF, media.FormatBytes(plan.EstimatedBytes), media.FormatBytes(sourceBytes), growthPct, media.FormatBytes(plan.EstimatedBytes-sourceBytes))
+			case plan.EstimatedBytes == sourceBytes:
+				return fmt.Sprintf("样本未达到所选保真标准，已回退到高画质候选 CRF %d（暂不建议瘦身）。\n预计 %s（不小于源文件，与源文件体积基本持平）。",
+					plan.CRF, media.FormatBytes(plan.EstimatedBytes))
+			default:
+				saving := 100.0 * (1.0 - float64(plan.EstimatedBytes)/float64(sourceBytes))
+				return fmt.Sprintf("样本未达到所选保真标准，已回退到高画质候选 CRF %d（暂不建议瘦身）。\n预计 %s（源文件 %s，预计%s）。",
+					plan.CRF, media.FormatBytes(plan.EstimatedBytes), media.FormatBytes(sourceBytes), formatSaved(saving))
+			}
+		}
+		return fmt.Sprintf("样本未达到所选保真标准，已回退到高画质候选 CRF %d，暂不建议瘦身。", plan.CRF)
+	}
+	extra := ""
+	if plan.SquarePixels {
+		extra = fmt.Sprintf(" · 输出 %d × %d 方形像素", plan.OutputWidth, plan.OutputHeight)
+	}
+	header := fmt.Sprintf("建议 CRF %d · 平均 SSIM %.4f · 最低样本 SSIM %.4f%s",
+		plan.CRF, plan.AverageSSIM, plan.MinimumSSIM, extra)
+	if sourceBytes <= 0 {
+		if !plan.ExpectedToShrink {
+			return fmt.Sprintf("%s\n预计 %s（不小于源文件，暂不建议瘦身）。已按导出档位复核样本。",
+				header, media.FormatBytes(plan.EstimatedBytes))
+		}
+		return fmt.Sprintf("%s\n预计 %s。已按导出档位复核样本。", header, media.FormatBytes(plan.EstimatedBytes))
+	}
+	saving := 100.0 * (1.0 - float64(plan.EstimatedBytes)/float64(sourceBytes))
+	switch {
+	case !plan.ExpectedToShrink || plan.EstimatedBytes >= sourceBytes:
+		if plan.EstimatedBytes > sourceBytes {
+			growthPct := 100.0 * (float64(plan.EstimatedBytes)/float64(sourceBytes) - 1.0)
+			return fmt.Sprintf("%s\n预计 %s（不小于源文件 %s，预计变大 %.1f%%，增加 %s，暂不建议瘦身）。已按导出档位复核样本。",
+				header, media.FormatBytes(plan.EstimatedBytes), media.FormatBytes(sourceBytes), growthPct, media.FormatBytes(plan.EstimatedBytes-sourceBytes))
+		}
+		return fmt.Sprintf("%s\n预计 %s（不小于源文件，与源文件体积基本持平，暂不建议瘦身）。已按导出档位复核样本。",
+			header, media.FormatBytes(plan.EstimatedBytes))
+	case saving < 5:
+		return fmt.Sprintf("%s\n预计 %s（仅%s，约减少 %s，不足 5%%，暂不建议瘦身）。已按导出档位复核样本。",
+			header, media.FormatBytes(plan.EstimatedBytes), formatSaved(saving), media.FormatBytes(sourceBytes-plan.EstimatedBytes))
+	default:
+		return fmt.Sprintf("%s\n预计 %s，预计节省 %.1f%%（约减少 %s）。已按导出档位复核样本。",
+			header, media.FormatBytes(plan.EstimatedBytes), saving, media.FormatBytes(sourceBytes-plan.EstimatedBytes))
+	}
+}
+
 func formatSaved(saved float64) string {
-	if saved > 0 {
+	if saved >= 0.1 {
 		return fmt.Sprintf("节省 %.1f%%", saved)
+	}
+	if saved > 0 {
+		return "节省 <0.1%"
 	}
 	return "输出未缩小"
 }

@@ -3,14 +3,14 @@ package editor
 import (
 	"fmt"
 	"math"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	kkubai "github.com/mcxen/AcayCut/internal/kubaiicon/kubai"
+	kline "github.com/mcxen/AcayCut/internal/kubaiicon/line"
 	"github.com/mcxen/AcayCut/internal/media"
 )
 
@@ -20,23 +20,43 @@ var (
 	exportQualityOptions = []string{"高画质", "均衡", "更小体积"}
 )
 
+func applyWindowThemes(c *ui.Context) {
+	baseLight := *ui.LightTheme()
+	baseLight.TooltipDelay = 350 * time.Millisecond
+	baseLight.TooltipWarm = 400 * time.Millisecond
+	baseDark := *ui.DarkTheme()
+	baseDark.TooltipDelay = 350 * time.Millisecond
+	baseDark.TooltipWarm = 400 * time.Millisecond
+
+	ui.Effect(func() {
+		prefs := c.Preferences()
+		c.SetThemes(baseLight.WithPreferences(prefs), baseDark.WithPreferences(prefs))
+	})
+	c.SetTooltipStyle(styleTooltip)
+}
+
 func (a *AppState) View() {
 	c := ui.Current()
 	a.AttachContext(c)
+	applyWindowThemes(c)
 
-	light := *ui.LightTheme()
-	light.TooltipDelay = 350 * time.Millisecond
-	light.TooltipWarm = 400 * time.Millisecond
-	dark := *ui.DarkTheme()
-	dark.TooltipDelay = 350 * time.Millisecond
-	dark.TooltipWarm = 400 * time.Millisecond
-	c.SetThemes(&light, &dark)
-	c.SetTooltipStyle(styleTooltip)
+	vibrant := c.Vibrancy()
+	c.Root().Style(s.Dynamic(func() s.Attr {
+		if vibrant.Get() {
+			return s.Background(s.Transparent)
+		}
+		return s.Attr{}
+	}))
 
 	notTyping := func() bool { return !c.FocusTakesText() }
 
 	ui.Shortcut(ui.Cmd, ui.KeyO, a.OpenVideoDialog)
 	ui.Shortcut(ui.Cmd, ui.KeyComma, a.OpenSettingsWindow)
+	ui.Shortcut(ui.Cmd, ui.KeyE, a.TriggerPrimaryExport)
+	ui.Shortcut(ui.Cmd, ui.Key1, func() { a.SetMode(ModeEdit) })
+	ui.Shortcut(ui.Cmd, ui.Key2, func() { a.SetMode(ModeCrop) })
+	ui.Shortcut(ui.Cmd, ui.Key3, func() { a.SetMode(ModeCompress) })
+	ui.Shortcut(ui.Cmd, ui.Key4, func() { a.SetMode(ModeSlim) })
 	ui.Shortcut(ui.Cmd, ui.KeyZ, func() {
 		if notTyping() && (a.Mode.Peek() == ModeEdit || a.Mode.Peek() == ModeCrop) {
 			a.Undo()
@@ -129,7 +149,11 @@ func (a *AppState) View() {
 	})
 
 	ui.Column().
-		Style(styleRoot, s.When(a.FileDragOver, s.Of(s.BorderWidth(2), s.BorderColor(s.Palette.Accent)))).
+		Style(
+			styleRoot,
+			s.When(vibrant.Get, s.Background(s.Transparent)),
+			s.When(a.FileDragOver, s.Of(s.BorderWidth(2), s.BorderColor(s.Palette.Accent))),
+		).
 		OnFileDragOver(a.FileDragOver.Set).
 		OnFileDrop(func(files []string) {
 			a.FileDragOver.Set(false)
@@ -141,133 +165,148 @@ func (a *AppState) View() {
 			a.renderHeader()
 			a.renderWorkspace()
 			a.renderFooter()
+			ui.AlertDialog(
+				a.SlimConfirmOpen,
+				a.SlimConfirmTitle,
+				a.SlimConfirmBody,
+				ui.AlertButton{Label: "取消"},
+				ui.AlertButton{Label: "仍要导出", OnClick: a.ConfirmSlimExport},
+			)
 		})
 }
 
 func (a *AppState) renderHeader() {
 	c := ui.Current()
 	bar := c.TitleBar()
+	vibrant := c.Vibrancy()
+	winActive := c.WindowActive()
 
 	tabs := []struct {
-		mode  Mode
-		label string
-		icon  *ui.SVG
+		mode    Mode
+		label   string
+		tooltip string
+		icon    *kline.Icon
 	}{
-		{ModeEdit, "剪辑", iconScissors},
-		{ModeCrop, "画面裁剪", iconCrop},
-		{ModeCompress, "压缩", iconCompress},
-		{ModeSlim, "瘦身", iconSlim},
+		{ModeEdit, "剪辑", "剪辑与分段 (Cmd/Ctrl+1)", kline.Scissors()},
+		{ModeCrop, "画面裁剪", "画面裁剪与方向 (Cmd/Ctrl+2)", kline.Crop()},
+		{ModeCompress, "压缩", "视频压缩 (Cmd/Ctrl+3)", kline.Shrink()},
+		{ModeSlim, "瘦身", "智能画质瘦身 (Cmd/Ctrl+4)", kline.Sparkles()},
 	}
 
-	ui.Row().DragWindow().Style(styleHeader, s.Dynamic(func() s.Attr {
-		b := bar.Get()
-		leftPad := float32(16)
-		if b.Left > 0 {
-			leftPad = b.Left + 12
-		}
-		rightPad := float32(16)
-		if b.Right > 0 {
-			rightPad = b.Right + 12
-		} else if runtime.GOOS == "windows" {
-			rightPad = 10
-		}
-		h := float32(56)
-		if b.Height > h {
-			h = b.Height
-		}
-		return s.Of(
-			s.Height(h),
-			s.Padding(0, rightPad, 0, leftPad),
-		)
-	})).Children(func() {
+	ui.Row().DragWindow().Style(
+		styleHeader,
+		s.When(vibrant.Get, s.Background(colorHeaderVibrant)),
+		s.Dynamic(func() s.Attr {
+			b := bar.Get()
+			leftPad := float32(16)
+			if b.Left > 0 {
+				leftPad = b.Left + 12
+			}
+			rightPad := float32(16)
+			if b.Right > 0 {
+				rightPad = b.Right + 12
+			}
+			h := float32(56)
+			if b.Height > h {
+				h = b.Height
+			}
+			return s.Of(
+				s.Height(h),
+				s.Padding(0, rightPad, 0, leftPad),
+			)
+		}),
+	).Children(func() {
 		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Box().Style(
-				s.Width(28), s.Height(28), s.Radius(8),
-				s.Background(s.Palette.Accent),
-				s.Align(s.Center), s.Justify(s.Center),
-				s.NoShrink(true),
-			).Children(func() {
-				ui.Icon(iconAppLogo).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.AccentText))
-			})
+			kubaiLayered(kkubai.Clapperboard(), 28, kkubai.Color, false, nil)
 
-			ui.Text("AcayCut").Style(s.FontSize(15), s.FontWeight(s.Bold), s.NoWrap(true))
+			ui.Text("AcayCut").Style(
+				s.FontSize(15), s.FontWeight(s.Bold), s.NoWrap(true),
+				s.When(func() bool { return !winActive.Get() }, s.TextColor(s.Palette.TextMuted)),
+			)
 
 			ui.Text(func() string {
-				p := a.InputPath.Get()
-				if p == "" {
+				info := a.VideoInfo.Get()
+				if info == nil {
+					if a.InputPath.Get() != "" {
+						return "正在读取元数据…"
+					}
 					return ""
 				}
-				name := filepath.Base(p)
-				if info := a.VideoInfo.Get(); info != nil {
-					return fmt.Sprintf("%s · %d×%d · %s", name, info.Width, info.Height, media.FormatShortTime(info.Duration))
+				meta := fmt.Sprintf("%d×%d · %s · %s fps · %s",
+					info.Width, info.Height, media.FormatShortTime(info.Duration),
+					formatShortNum(info.FrameRate), strings.ToUpper(info.VideoCodec))
+				if info.IsHDR() {
+					meta += " · HDR"
+				} else if info.DolbyVisionProfile > 0 {
+					meta += " · DV"
 				}
-				return name
-			}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0))
+				if info.IsInterlaced() {
+					meta += " · 隔行"
+				}
+				return meta
+			}).Tooltip(a.InputPath).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0), styleTabular)
 		})
 
-		ui.Row().Role(ui.RoleGroup).Label("工作模式").Style(styleSegTrack, s.NoShrink(true)).Children(func() {
-			for _, tab := range tabs {
-				t := tab
-				isActive := func() bool { return a.Mode.Get() == t.mode }
-				ui.Button("").
-					Label(t.label).
-					Style(styleSegTab, s.When(isActive, styleSegTabActive)).
-					OnClick(func() { a.SetMode(t.mode) }).
-					Children(func() {
-						ui.Icon(t.icon).Style(s.Width(14), s.Height(14))
-						ui.Text(t.label).Style(s.NoWrap(true))
-					})
-			}
-		})
+		seg := ui.SegmentedBase(a.ModeIdx)
+		seg.Group.Label("工作模式").
+			Style(styleSegTrack, s.NoShrink(true)).
+			OnChange(func() { a.SetModeByIndex(a.ModeIdx.Peek()) }).
+			Children(func() {
+				for _, tab := range tabs {
+					t := tab
+					hovered := ui.NewSignal(false)
+					seg.Segment().
+						Label(t.label).
+						Tooltip(t.tooltip).
+						Style(styleSegTab).
+						OnHover(hovered.Set).
+						Children(func() {
+							kubaiLine(t.icon, 14,
+								withLineHovered(hovered),
+								withLineColorFunc(func() s.Color {
+									if a.Mode.Get() == t.mode {
+										return s.Palette.Accent
+									}
+									if hovered.Get() {
+										return s.Palette.Text
+									}
+									return s.Palette.TextMuted
+								}),
+							)
+							ui.Text(t.label).Style(s.NoWrap(true))
+						})
+				}
+			})
 
-		ui.Row().Style(s.Grow(1), s.Justify(s.End), s.Align(s.Center), s.Gap(6)).Children(func() {
+		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Justify(s.End), s.Align(s.Center), s.Gap(6)).Children(func() {
 			ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				undoHovered := ui.NewSignal(false)
 				ui.Button("").Label("撤销").Tooltip("撤销 (Cmd/Ctrl+Z)").
 					Disabled(func() bool { return !a.CanUndo.Get() }).
 					Style(styleIconBtn, s.Width(28), s.Height(28)).
+					OnHover(undoHovered.Set).
 					OnClick(a.Undo).
-					Children(func() { ui.Icon(iconUndo).Style(s.Width(15), s.Height(15)) })
+					Children(func() { kubaiLine(kline.Undo2(), 15, withLineHovered(undoHovered)) })
 
+				redoHovered := ui.NewSignal(false)
 				ui.Button("").Label("重做").Tooltip("重做 (Shift+Cmd/Ctrl+Z)").
 					Disabled(func() bool { return !a.CanRedo.Get() }).
 					Style(styleIconBtn, s.Width(28), s.Height(28)).
+					OnHover(redoHovered.Set).
 					OnClick(a.Redo).
-					Children(func() { ui.Icon(iconRedo).Style(s.Width(15), s.Height(15)) })
+					Children(func() { kubaiLine(kline.Redo2(), 15, withLineHovered(redoHovered)) })
 
+				settingsHovered := ui.NewSignal(false)
 				ui.Button("").
-					Label(func() string {
-						if next := a.UpdateAvailable.Get(); next != "" {
-							return "有新版本 " + next
-						}
-						return "检查更新"
-					}).
-					Tooltip(a.UpdateTooltipText).
-					Style(
-						styleIconBtn,
-						s.Height(28),
-						s.MinWidth(28),
-						s.Padding(0, 6),
-						s.Gap(4),
-						s.When(func() bool { return a.UpdateAvailable.Get() != "" }, s.Of(
-							s.Background(colorRowActive),
-							s.TextColor(s.Palette.Accent),
-						)),
-					).
-					OnClick(a.OpenUpdateMenu).
-					Children(func() {
-						ui.Icon(iconUpdate).Style(s.Width(14), s.Height(14))
-						ui.Show(func() bool { return a.UpdateAvailable.Get() != "" }, func() {
-							ui.Text(func() string { return a.UpdateAvailable.Get() }).
-								Style(s.FontSize(11), s.FontWeight(s.Semibold), s.NoWrap(true))
-						})
-					})
-
-				ui.Button("").Label("设置").Tooltip("设置 (Cmd/Ctrl+,)").
+					Label("设置").
+					Tooltip("设置 (Cmd/Ctrl+,)").
 					Style(styleIconBtn, s.Width(28), s.Height(28)).
+					OnHover(settingsHovered.Set).
 					OnClick(a.OpenSettingsWindow).
-					Children(func() { ui.Icon(iconSettings).Style(s.Width(14), s.Height(14)) })
+					Children(func() { kubaiLine(kline.Settings(), 15, withLineHovered(settingsHovered)) })
 			})
 
+			gpuHovered := ui.NewSignal(false)
 			ui.Button("").
 				Label("GPU 硬件加速").
 				Tooltip(func() string {
@@ -284,16 +323,30 @@ func (a *AppState) renderHeader() {
 				Style(
 					stylePillButton,
 					s.Padding(5, 11),
-					s.Gap(5),
 					s.When(func() bool { return a.GPUInfo.Get().Available() && a.UseGPU.Get() }, s.Of(
 						s.Background(colorRowActive),
 						s.BorderColor(s.Palette.Accent),
 						s.TextColor(s.Palette.Accent),
 					)),
 				).
+				OnHover(gpuHovered.Set).
 				OnClick(a.ToggleGPU).
 				Children(func() {
-					ui.Icon(iconBolt).Style(s.Width(13), s.Height(13))
+					kubaiLine(kline.Zap(), 13,
+						withLineHovered(gpuHovered),
+						withLineColorFunc(func() s.Color {
+							if a.GPUInfo.Get().Available() && a.UseGPU.Get() {
+								return s.Palette.Accent
+							}
+							return s.Palette.Text
+						}),
+						withLineVariantFunc(func() kline.Variant {
+							if a.GPUInfo.Get().Available() && a.UseGPU.Get() {
+								return kline.Fill
+							}
+							return kline.Outline
+						}),
+					)
 					ui.Text(func() string {
 						g := a.GPUInfo.Get()
 						if !g.Available() || !a.UseGPU.Get() {
@@ -303,52 +356,15 @@ func (a *AppState) renderHeader() {
 					}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.NoWrap(true))
 				})
 
+			openHovered := ui.NewSignal(false)
 			ui.Button("").Label("打开视频").Tooltip("打开视频 (Cmd/Ctrl+O)").
 				Style(stylePillButton, s.Padding(6, 14)).
+				OnHover(openHovered.Set).
 				OnClick(a.OpenVideoDialog).
 				Children(func() {
-					ui.Icon(iconFolderOpen).Style(s.Width(14), s.Height(14))
+					kubaiLine(kline.FolderOpen(), 14, withLineHovered(openHovered))
 					ui.Text("打开视频").Style(s.NoWrap(true))
 				})
-
-			if runtime.GOOS == "windows" {
-				ui.Box().Style(s.Width(1), s.Height(18), s.Background(s.Palette.Border), s.Margin(0, 2))
-				ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-					ui.Button("").Label("最小化").Tooltip("最小化").
-						Style(styleWinCtrlBtn).
-						OnClick(a.MinimizeWindow).
-						Children(func() { ui.Icon(iconWinMin).Style(s.Width(13), s.Height(13)) })
-
-					ui.Button("").
-						Label(func() string {
-							if a.WindowMaximized.Get() {
-								return "还原"
-							}
-							return "最大化"
-						}).
-						Tooltip(func() string {
-							if a.WindowMaximized.Get() {
-								return "还原"
-							}
-							return "最大化"
-						}).
-						MaximizeButton().
-						Style(styleWinCtrlBtn).
-						OnClick(a.ToggleMaximizeWindow).
-						Children(func() {
-							ui.Show(a.WindowMaximized, func() {
-								ui.Icon(iconWinRestore).Style(s.Width(13), s.Height(13))
-							}, func() {
-								ui.Icon(iconWinMax).Style(s.Width(13), s.Height(13))
-							})
-						})
-
-					ui.Button("").Label("关闭").Tooltip("关闭").
-						Style(styleWinCloseBtn).
-						OnClick(a.CloseWindow).
-						Children(func() { ui.Icon(iconWinClose).Style(s.Width(13), s.Height(13)) })
-				})
-			}
 		})
 	})
 }
@@ -396,7 +412,7 @@ func (a *AppState) renderWorkspace() {
 			Hidden(func() bool { return a.Mode.Get() != ModeSlim }).
 			Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(14), s.Align(s.Stretch)).
 			Children(func() {
-				a.renderStaticPreviewPane()
+				a.renderSlimPreviewPane()
 				a.renderSlimInspector()
 			})
 	})
@@ -410,44 +426,69 @@ func (a *AppState) renderStaticPreviewPane() {
 					s.Width(s.Fill), s.Height(s.Fill),
 					s.Align(s.Center), s.Justify(s.Center), s.Gap(12),
 				).Children(func() {
-					ui.Icon(iconAppLogo).Style(s.Width(40), s.Height(40), s.TextColor(s.RGBA(255, 255, 255, 0.35)))
-					ui.PrimaryButton("打开视频").Style(stylePrimaryCTA).OnClick(a.OpenVideoDialog)
+					kubaiLayered(kkubai.Film(), 44, kkubai.Soft, true, nil)
+					ui.Show(func() bool { return a.InputPath.Get() != "" }, func() {
+						ui.Text("正在读取视频元数据…").Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.RGBA(255, 255, 255, 0.85)))
+					}, func() {
+						ui.Text("拖入视频文件或点击打开").Style(s.FontSize(12), s.TextColor(s.RGBA(255, 255, 255, 0.55)))
+						ui.PrimaryButton("打开视频").Style(stylePrimaryCTA).OnClick(a.OpenVideoDialog)
+					})
 				})
 			}, func() {
-				ui.Image(func() ui.ImageSource {
-					return a.FallbackFrame.Get()
-				}).Fit(ui.Contain).Label("源视频画面").Style(s.Width(s.Fill), s.Height(s.Fill))
+				ui.Show(func() bool { return a.FallbackFrame.Get() == nil }, func() {
+					ui.Column().Style(
+						s.Width(s.Fill), s.Height(s.Fill),
+						s.Align(s.Center), s.Justify(s.Center), s.Gap(6),
+					).Children(func() {
+						ui.Text("正在加载画面预览…").Style(s.FontSize(12), s.TextColor(s.RGBA(255, 255, 255, 0.55)))
+					})
+				}, func() {
+					ui.Image(func() ui.ImageSource {
+						return a.FallbackFrame.Get()
+					}).Fit(ui.Contain).Label("源视频画面").Style(s.Width(s.Fill), s.Height(s.Fill))
+				})
 			})
 		})
 
 		ui.Show(func() bool { return a.VideoInfo.Get() != nil }, func() {
 			ui.Column().Style(styleCardCompact, s.Gap(3)).Children(func() {
-				ui.Text(func() string {
-					return filepath.Base(a.InputPath.Get())
-				}).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.SingleLine(true))
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Text("源文件参数").Style(s.FontSize(12), s.FontWeight(s.Semibold))
+					ui.Text(func() string {
+						info := a.VideoInfo.Get()
+						if info == nil {
+							return ""
+						}
+						return fmt.Sprintf("%s · %s", strings.ToUpper(info.VideoCodec), media.FormatBytes(info.SourceBytes))
+					}).Style(styleMutedSmall, styleTabular)
+				})
 
 				ui.Text(func() string {
 					if info := a.VideoInfo.Get(); info != nil {
 						return media.FormatSourceInfo(*info)
 					}
 					return ""
-				}).Style(styleMutedSmall)
+				}).Tooltip(a.InputPath).Style(styleMutedSmall, styleTabular)
 			})
 		})
 	})
 }
 
 func (a *AppState) renderFooter() {
+	c := ui.Current()
+	vibrant := c.Vibrancy()
 	hasVideo := func() bool { return a.VideoInfo.Get() != nil }
 
-	ui.Row().Style(styleFooter).Children(func() {
+	ui.Row().Style(styleFooter, s.When(vibrant.Get, s.Background(colorHeaderVibrant))).Children(func() {
 		ui.Show(a.ExportRunning, a.renderExportProgress, func() {
 			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(10), s.Align(s.Center)).Children(func() {
+				outDirHovered := ui.NewSignal(false)
 				ui.Button("").Label("导出位置").Tooltip("选择导出目录").
 					Style(stylePillButton).
+					OnHover(outDirHovered.Set).
 					OnClick(a.ChooseOutputDialog).
 					Children(func() {
-						ui.Icon(iconFolderOpen).Style(s.Width(13), s.Height(13))
+						kubaiLine(kline.FolderOpen(), 13, withLineHovered(outDirHovered))
 						ui.Text("导出位置…").Style(s.NoWrap(true))
 					})
 
@@ -458,7 +499,7 @@ func (a *AppState) renderFooter() {
 				})
 
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-					ui.Text(func() string {
+					primaryFooterText := func() string {
 						info := a.VideoInfo.Get()
 						seg, _, ok := a.SelectedSegmentTracked()
 						if info == nil || !ok {
@@ -468,18 +509,19 @@ func (a *AppState) renderFooter() {
 							return formatSegmentSummary(seg, *info)
 						}
 						return a.OutputDirectory.Get()
-					}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.SingleLine(true))
+					}
+					ui.Text(primaryFooterText).Tooltip(primaryFooterText).Style(s.FontSize(12), s.FontWeight(s.Medium), s.SingleLine(true))
 
+					secondaryFooterText := func() string {
+						if st := a.StatusText.Get(); st != "" {
+							return st
+						}
+						return a.OutputDirectory.Get()
+					}
 					ui.Show(func() bool {
 						return a.StatusText.Get() != "" || (a.OutputDirectory.Get() != "" && (a.Mode.Get() == ModeEdit || a.Mode.Get() == ModeCrop))
 					}, func() {
-						ui.Text(func() string {
-							st := a.StatusText.Get()
-							if st != "" {
-								return st
-							}
-							return a.OutputDirectory.Get()
-						}).Tooltip(a.StatusText).Style(styleMutedSmall, s.SingleLine(true))
+						ui.Text(secondaryFooterText).Tooltip(secondaryFooterText).Style(styleMutedSmall, s.SingleLine(true))
 					})
 				})
 			})
@@ -529,13 +571,16 @@ func (a *AppState) renderFooter() {
 						}
 						return "导出全部片段"
 					}
+					exportHovered := ui.NewSignal(false)
 					ui.PrimaryButton("").Label(exportLabel).
+						Tooltip("导出视频 (Cmd/Ctrl+E)").
 						Disabled(func() bool { return !hasVideo() || len(a.EffectiveExportSegmentsTracked()) == 0 }).
 						Style(stylePrimaryCTA).
+						OnHover(exportHovered.Set).
 						OnClick(a.ExportSegments).
 						Children(func() {
 							ui.Text(exportLabel).Style(s.NoWrap(true))
-							ui.Icon(iconExport).Style(s.Width(14), s.Height(14))
+							kubaiLine(kline.ArrowRight(), 14, withLineHovered(exportHovered), withLineColor(s.Palette.AccentText))
 						})
 				})
 			})
@@ -568,7 +613,7 @@ func (a *AppState) renderExportProgress() {
 	ring.Children(func() {
 		ui.Text(func() string {
 			return fmt.Sprintf("%d%%", int(a.ExportProgress.Get()*100))
-		}).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.NoWrap(true))
+		}).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.NoWrap(true), styleTabular)
 	})
 
 	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
@@ -590,12 +635,22 @@ func (a *AppState) renderExportProgress() {
 		}
 		return "取消导出"
 	}
+	cancelHovered := ui.NewSignal(false)
 	ui.Button("").Label(cancelLabel).Tooltip("停止当前导出，保留源视频和已保存的片段").
 		Disabled(a.exportCancelling).
 		Style(styleCancelExport).
+		OnHover(cancelHovered.Set).
 		OnClick(a.cancelExport).
 		Children(func() {
-			ui.Icon(iconStop).Style(s.Width(15), s.Height(15))
+			kubaiLineFill(kline.Stop(), 14,
+				withLineHovered(cancelHovered),
+				withLineColorFunc(func() s.Color {
+					if cancelHovered.Get() {
+						return s.Palette.Danger
+					}
+					return s.Palette.Text
+				}),
+			)
 			ui.Text(cancelLabel).Style(s.NoWrap(true))
 		})
 }

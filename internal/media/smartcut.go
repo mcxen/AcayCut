@@ -12,6 +12,12 @@ import (
 )
 
 func ListKeyframes(ctx context.Context, input string) ([]float64, error) {
+	fp, hasFP := statFingerprint(input)
+	if hasFP {
+		if cached, ok := getCachedKeyframes(fp); ok {
+			return cached, nil
+		}
+	}
 	ffprobe, err := Resolve("ffprobe")
 	if err != nil {
 		return nil, err
@@ -58,6 +64,9 @@ func ListKeyframes(ctx context.Context, input string) ([]float64, error) {
 			dedup = append(dedup, ts)
 		}
 	}
+	if hasFP {
+		putCachedKeyframes(fp, dedup)
+	}
 	return dedup, nil
 }
 
@@ -69,7 +78,7 @@ func ConcatFiles(ctx context.Context, inputs []string, destination, format strin
 	if err != nil {
 		return err
 	}
-	work, err := os.MkdirTemp("", "acaycut-concat-*")
+	work, err := MkdirWork("acaycut-concat-*")
 	if err != nil {
 		return err
 	}
@@ -179,7 +188,10 @@ func CanLosslessRotate(info VideoInfo, seg ClipSegment, format string, opts Expo
 }
 
 func CanSmartCut(info VideoInfo, seg ClipSegment, opts ExportOptions) bool {
-	if info.IsHDR() || info.DolbyVisionProfile > 0 {
+	if info.IsHDR() || info.DolbyVisionProfile > 0 || info.IsInterlaced() {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(opts.Deinterlace), "on") {
 		return false
 	}
 	if !seg.Crop.IsFull() || seg.Rotation != 0 || seg.Mirror ||
@@ -187,7 +199,11 @@ func CanSmartCut(info VideoInfo, seg ClipSegment, opts ExportOptions) bool {
 		return false
 	}
 	if opts.MaxEdge > 0 || opts.MaxFPS > 0 || opts.OutputWidth > 0 || opts.OutputHeight > 0 ||
-		opts.SquarePixels || opts.PreserveDisplayAspect || opts.VideoBitrateKbps != nil || opts.MaxVideoBitrateKbps != nil {
+		opts.SquarePixels || opts.PreserveDisplayAspect || opts.VideoBitrateKbps != nil || opts.MaxVideoBitrateKbps != nil ||
+		opts.Tune != "" || opts.TwoPass || opts.AudioChannels > 0 {
+		return false
+	}
+	if opts.PreserveSubtitles && opts.Format != "mkv" && len(info.TextSubtitleStreams()) > 0 {
 		return false
 	}
 	if seg.End-seg.Start < 2.0 {
@@ -233,12 +249,18 @@ func exportLosslessCopy(ctx context.Context, ffmpeg, format string, opts ExportO
 	if opts.IncludeAudio {
 		args = append(args, "-map", "0:a?")
 	}
-	if format == "mkv" {
-		args = append(args, "-map", "0:s?", "-c:s", "copy")
+	subMapArgs, subCodecArgs := buildSubtitleExportArgs(opts.Info, format, opts.PreserveSubtitles || format == "mkv")
+	args = append(args, subMapArgs...)
+	args = append(args, "-c:v", "copy")
+	if opts.IncludeAudio {
+		args = append(args, "-c:a", "copy")
+	}
+	args = append(args, subCodecArgs...)
+	args = append(args, "-map_metadata", "0")
+	if opts.Info.Duration > 0 && seg.Start <= 0.05 && seg.End >= opts.Info.Duration-0.05 {
+		args = append(args, "-map_chapters", "0")
 	}
 	args = append(args,
-		"-c", "copy",
-		"-map_metadata", "0",
 		"-max_muxing_queue_size", "4096",
 		"-avoid_negative_ts", "make_zero",
 	)
@@ -269,7 +291,7 @@ func exportSmartCut(ctx context.Context, ffmpeg, format string, opts ExportOptio
 		return fmt.Errorf("smartcut: no usable split keyframe")
 	}
 
-	work, err := os.MkdirTemp("", "acaycut-smartcut-*")
+	work, err := MkdirWork("acaycut-smartcut-*")
 	if err != nil {
 		return err
 	}
@@ -378,10 +400,14 @@ func exportSmartCut(ctx context.Context, ffmpeg, format string, opts ExportOptio
 		bodyArgs = append(bodyArgs, "-map", "0:a?")
 	}
 	if format == "mkv" {
-		bodyArgs = append(bodyArgs, "-map", "0:s?", "-c:s", "copy")
+		subMap, subCodec := buildSubtitleExportArgs(info, format, true)
+		bodyArgs = append(bodyArgs, subMap...)
+		bodyArgs = append(bodyArgs, "-c", "copy")
+		bodyArgs = append(bodyArgs, subCodec...)
+	} else {
+		bodyArgs = append(bodyArgs, "-c", "copy")
 	}
 	bodyArgs = append(bodyArgs,
-		"-c", "copy",
 		"-max_muxing_queue_size", "4096",
 		"-avoid_negative_ts", "make_zero",
 		"-progress", "pipe:1",

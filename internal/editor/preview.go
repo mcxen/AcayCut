@@ -7,6 +7,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	kkubai "github.com/mcxen/AcayCut/internal/kubaiicon/kubai"
+	kline "github.com/mcxen/AcayCut/internal/kubaiicon/line"
 	"github.com/mcxen/AcayCut/internal/media"
 )
 
@@ -264,12 +266,13 @@ func (a *AppState) renderPreviewStage() {
 	}
 
 	ui.Effect(func() {
-		a.Mode.Get()
-		a.CropVersion.Get()
-		a.CropAspectIdx.Get()
-		a.VideoInfo.Get()
-		a.SelectedID.Get()
-		a.Segments.Get()
+		if a.Mode.Get() == ModeCrop {
+			a.CropVersion.Get()
+			a.CropAspectIdx.Get()
+			a.VideoInfo.Get()
+			a.SelectedID.Get()
+			a.Segments.Get()
+		}
 		stageEl.Repaint()
 	})
 
@@ -475,8 +478,13 @@ func (a *AppState) renderPreviewStage() {
 					s.Width(s.Fill), s.Height(s.Fill),
 					s.Align(s.Center), s.Justify(s.Center), s.Gap(12),
 				).Children(func() {
-					ui.Icon(iconAppLogo).Style(s.Width(40), s.Height(40), s.TextColor(s.RGBA(255, 255, 255, 0.35)))
-					ui.PrimaryButton("打开视频").Style(stylePrimaryCTA).OnClick(a.OpenVideoDialog)
+					kubaiLayered(kkubai.Film(), 44, kkubai.Soft, true, nil)
+					ui.Show(func() bool { return a.InputPath.Get() != "" }, func() {
+						ui.Text("正在读取视频元数据…").Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.RGBA(255, 255, 255, 0.85)))
+					}, func() {
+						ui.Text("拖入视频文件或点击打开").Style(s.FontSize(12), s.TextColor(s.RGBA(255, 255, 255, 0.55)))
+						ui.PrimaryButton("打开视频").Style(stylePrimaryCTA).OnClick(a.OpenVideoDialog)
+					})
 				})
 			}, func() {
 				ui.Box().Style(
@@ -517,18 +525,29 @@ func (a *AppState) renderPreviewStage() {
 						})
 					})
 
-					ui.Dynamic(func() {
-						if a.UseNativePlayer.Get() {
+					ui.Show(func() bool {
+						return a.UseNativePlayer.Get() && a.NativePlayer.Get() != nil
+					}, func() {
+						ui.Dynamic(func() {
 							if p := a.NativePlayer.Get(); p != nil {
 								ui.Video(p).Fit(ui.Contain).Label("视频预览").
 									Style(s.Width(s.Fill), s.Height(s.Fill), videoPose)
-								return
 							}
-						}
-						ui.Image(func() ui.ImageSource {
-							return a.FallbackFrame.Get()
-						}).Fit(ui.Contain).Label("视频预览").
-							Style(s.Width(s.Fill), s.Height(s.Fill), videoPose)
+						})
+					}, func() {
+						ui.Show(func() bool { return a.FallbackFrame.Get() == nil }, func() {
+							ui.Column().Style(
+								s.Width(s.Fill), s.Height(s.Fill),
+								s.Align(s.Center), s.Justify(s.Center),
+							).Children(func() {
+								ui.Text("正在加载画面预览…").Style(s.FontSize(12), s.TextColor(s.RGBA(255, 255, 255, 0.55)))
+							})
+						}, func() {
+							ui.Image(func() ui.ImageSource {
+								return a.FallbackFrame.Get()
+							}).Fit(ui.Contain).Label("视频预览").
+								Style(s.Width(s.Fill), s.Height(s.Fill), videoPose)
+						})
 					})
 				})
 
@@ -552,7 +571,7 @@ func (a *AppState) renderPreviewStage() {
 								return ""
 							}
 							return fmt.Sprintf("%s · %s – %s", seg.Name, media.FormatShortTime(seg.Start), media.FormatShortTime(seg.End))
-						}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.RGB(255, 255, 255)))
+						}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.RGB(255, 255, 255)), s.SingleLine(true), styleTabular)
 					})
 				})
 			})
@@ -572,39 +591,44 @@ func (a *AppState) renderTransportBar() {
 		ui.Row().Style(s.Gap(4), s.Align(s.Baseline), s.MinWidth(176)).Children(func() {
 			ui.Text(func() string {
 				return media.FormatShortTime(a.Playhead.Get())
-			}).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+			}).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), styleTabular)
 			ui.Text(func() string {
 				info := a.VideoInfo.Get()
 				if info == nil {
 					return "/ 00:00.000"
 				}
 				return "/ " + media.FormatShortTime(info.Duration)
-			}).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+			}).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), styleTabular)
 		})
 
 		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Show(func() bool { return a.Mode.Get() == ModeEdit }, func() {
+				skipBackHovered := ui.NewSignal(false)
 				ui.Button("").Label("跳转到起点").Tooltip("跳转到起点").
 					Disabled(func() bool { return !hasVideo() }).
 					Style(styleIconBtn).
+					OnHover(skipBackHovered.Set).
 					OnClick(func() {
 						if seg, _, ok := a.SelectedSegment(); ok {
 							a.StopPlayback()
 							a.Seek(seg.Start)
 						}
 					}).Children(func() {
-					ui.Icon(iconSkipBack).Style(s.Width(16), s.Height(16))
+					kubaiLine(kline.SkipBack(), 16, withLineHovered(skipBackHovered))
 				})
 			})
 
+			prevHovered := ui.NewSignal(false)
 			ui.Button("").Label("上一帧").Tooltip("上一帧 (←) · 上一关键帧 (Alt+←)").
 				Disabled(func() bool { return !hasVideo() }).
 				Style(styleIconBtn).
+				OnHover(prevHovered.Set).
 				OnClick(func() { a.StepFrame(false) }).
 				Children(func() {
-					ui.Icon(iconChevronLeft).Style(s.Width(18), s.Height(18))
+					kubaiLine(kline.ChevronLeft(), 18, withLineHovered(prevHovered))
 				})
 
+			playHovered := ui.NewSignal(false)
 			ui.Button("").
 				Label(func() string {
 					if a.IsPlaying.Get() {
@@ -615,46 +639,53 @@ func (a *AppState) renderTransportBar() {
 				Tooltip("播放 / 暂停 (空格 · J/K/L 变速)").
 				Disabled(func() bool { return !hasVideo() }).
 				Style(stylePlayBtn).
+				OnHover(playHovered.Set).
 				OnClick(a.TogglePlayback).
 				Children(func() {
 					ui.Show(a.IsPlaying, func() {
-						ui.Icon(iconPause).Style(s.Width(18), s.Height(18))
+						kubaiLineFill(kline.Pause(), 18, withLineHovered(playHovered), withLineColor(s.Palette.AccentText))
 					}, func() {
-						ui.Icon(iconPlay).Style(s.Width(18), s.Height(18))
+						kubaiLineFill(kline.Play(), 18, withLineHovered(playHovered), withLineColor(s.Palette.AccentText))
 					})
 				})
 
+			nextHovered := ui.NewSignal(false)
 			ui.Button("").Label("下一帧").Tooltip("下一帧 (→) · 下一关键帧 (Alt+→)").
 				Disabled(func() bool { return !hasVideo() }).
 				Style(styleIconBtn).
+				OnHover(nextHovered.Set).
 				OnClick(func() { a.StepFrame(true) }).
 				Children(func() {
-					ui.Icon(iconChevronRight).Style(s.Width(18), s.Height(18))
+					kubaiLine(kline.ChevronRight(), 18, withLineHovered(nextHovered))
 				})
 
 			ui.Show(func() bool { return a.Mode.Get() == ModeEdit }, func() {
+				skipFwdHovered := ui.NewSignal(false)
 				ui.Button("").Label("跳转到终点").Tooltip("跳转到终点").
 					Disabled(func() bool { return !hasVideo() }).
 					Style(styleIconBtn).
+					OnHover(skipFwdHovered.Set).
 					OnClick(func() {
 						if seg, _, ok := a.SelectedSegment(); ok {
 							a.StopPlayback()
 							a.Seek(seg.End)
 						}
 					}).Children(func() {
-					ui.Icon(iconSkipForward).Style(s.Width(16), s.Height(16))
+					kubaiLine(kline.SkipForward(), 16, withLineHovered(skipFwdHovered))
 				})
 
+				stopHovered := ui.NewSignal(false)
 				ui.Button("").Label("停止播放").Tooltip("停止").
 					Disabled(func() bool { return !hasVideo() }).
 					Style(styleIconBtn).
+					OnHover(stopHovered.Set).
 					OnClick(func() {
 						a.StopPlayback()
 						if seg, _, ok := a.SelectedSegment(); ok {
 							a.Seek(seg.Start)
 						}
 					}).Children(func() {
-					ui.Icon(iconStop).Style(s.Width(13), s.Height(13))
+					kubaiLineFill(kline.Stop(), 13, withLineHovered(stopHovered))
 				})
 			})
 		})
@@ -668,12 +699,13 @@ func (a *AppState) renderTransportBar() {
 					}
 					seg, _, ok := a.SelectedSegmentTracked()
 					if !ok {
-						return fmt.Sprintf("%d × %d", info.Width, info.Height)
+						return fmt.Sprintf("源画面 %d × %d", info.Width, info.Height)
 					}
 					cw, ch := media.EffectiveCropSize(seg.Crop, *info)
-					return fmt.Sprintf("%d × %d · %d × %d", info.Width, info.Height, cw, ch)
-				}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+					return fmt.Sprintf("源画面 %d × %d · 选区 %d × %d", info.Width, info.Height, cw, ch)
+				}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoWrap(true), styleTabular)
 			}, func() {
+				repeatHovered := ui.NewSignal(false)
 				ui.Button("").
 					Label("循环播放").
 					Tooltip("循环播放").
@@ -681,11 +713,21 @@ func (a *AppState) renderTransportBar() {
 						s.Background(s.Palette.Selection),
 						s.TextColor(s.Palette.Accent),
 					))).
+					OnHover(repeatHovered.Set).
 					OnClick(func() { a.LoopSegment.Set(!a.LoopSegment.Peek()) }).
 					Children(func() {
-						ui.Icon(iconRepeat).Style(s.Width(16), s.Height(16))
+						kubaiLine(kline.Repeat(), 16,
+							withLineHovered(repeatHovered),
+							withLineColorFunc(func() s.Color {
+								if a.LoopSegment.Get() {
+									return s.Palette.Accent
+								}
+								return s.Palette.Text
+							}),
+						)
 					})
 
+				muteHovered := ui.NewSignal(false)
 				ui.Button("").
 					Label(func() string {
 						if a.Muted.Get() {
@@ -693,14 +735,23 @@ func (a *AppState) renderTransportBar() {
 						}
 						return "静音"
 					}).
-					Tooltip("静音").
-					Style(styleIconBtn).
+					Tooltip(func() string {
+						if a.Muted.Get() {
+							return "取消静音"
+						}
+						return "静音"
+					}).
+					Style(styleIconBtn, s.When(a.Muted, s.Of(
+						s.Background(s.Palette.Selection),
+						s.TextColor(s.Palette.Accent),
+					))).
+					OnHover(muteHovered.Set).
 					OnClick(a.ToggleMute).
 					Children(func() {
 						ui.Show(a.Muted, func() {
-							ui.Icon(iconVolumeMute).Style(s.Width(16), s.Height(16))
+							kubaiLine(kline.VolumeX(), 16, withLineHovered(muteHovered), withLineColor(s.Palette.Accent))
 						}, func() {
-							ui.Icon(iconVolume).Style(s.Width(16), s.Height(16))
+							kubaiLine(kline.Volume2(), 16, withLineHovered(muteHovered))
 						})
 					})
 			})

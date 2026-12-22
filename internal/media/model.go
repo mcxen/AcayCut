@@ -35,6 +35,57 @@ func (r CropRect) Clamp() CropRect {
 	return CropRect{X: left, Y: top, W: right - left, H: bottom - top}
 }
 
+type AudioStreamInfo struct {
+	Index         int
+	Codec         string
+	Channels      int
+	ChannelLayout string
+	SampleRate    int
+	Bitrate       *float64
+	Language      string
+	Title         string
+}
+
+type SubtitleStreamInfo struct {
+	Index    int
+	Codec    string
+	Language string
+	Title    string
+	Forced   bool
+	IsBitmap bool
+}
+
+type SlimSampleStatus int
+
+const (
+	SlimSamplePending SlimSampleStatus = iota
+	SlimSampleExtracting
+	SlimSampleScanning
+	SlimSamplePassed
+	SlimSampleFailed
+)
+
+type SlimSampleInfo struct {
+	Index    int
+	Start    float64
+	Duration float64
+	Status   SlimSampleStatus
+	SSIM     float64
+}
+
+type SlimScanEvent struct {
+	Phase           string
+	CurrentCRF      int
+	ActiveSampleIdx int
+	ActiveTimestamp float64
+	Samples         []SlimSampleInfo
+	LatestSSIM      float64
+	BestCRF         int
+	BestSavingPct   float64
+	PassedCRFs      []int
+	FailedCRFs      []int
+}
+
 type VideoInfo struct {
 	Duration                 float64
 	Width                    int
@@ -49,6 +100,12 @@ type VideoInfo struct {
 	VideoProfile             string
 	VideoPixFmt              string
 	HasAudio                 bool
+	AudioChannels            int
+	AudioChannelLayout       string
+	AudioSampleRate          int
+	AudioStreams             []AudioStreamInfo
+	SubtitleStreams          []SubtitleStreamInfo
+	FieldOrder               string
 	SourceBytes              int64
 	ColorTransfer            string
 	ColorPrimaries           string
@@ -65,19 +122,192 @@ func (v VideoInfo) IsHDR() bool {
 	return v.ColorTransfer == "arib-std-b67" || v.ColorTransfer == "smpte2084"
 }
 
-func (v VideoInfo) CanCopyAudio(format string) bool {
-	if !v.HasAudio || v.AudioCodec == "" {
+func (v VideoInfo) IsInterlaced() bool {
+	switch strings.ToLower(strings.TrimSpace(v.FieldOrder)) {
+	case "tt", "bb", "tb", "bt":
+		return true
+	default:
 		return false
 	}
-	if format == "mkv" {
+}
+
+// RecommendedAudioBitrateKbps scales AAC audio bitrate by channel count.
+// Multichannel audio is only downmixed to stereo when allowDownmix is explicitly true,
+// avoiding silent surround-to-stereo loss at default stereo bitrates (e.g. 128 kbps).
+// Returns (targetBitrateKbps, outputChannels) where outputChannels == 0 keeps source layout.
+func RecommendedAudioBitrateKbps(baseStereoKbps int, channels int, allowDownmix bool) (int, int) {
+	if baseStereoKbps < 64 {
+		baseStereoKbps = 64
+	}
+	if baseStereoKbps > 320 {
+		baseStereoKbps = 320
+	}
+	if channels == 1 {
+		mono := int(math.Round(float64(baseStereoKbps)*0.6/16.0)) * 16
+		if mono < 64 {
+			mono = 64
+		}
+		if mono > baseStereoKbps {
+			mono = baseStereoKbps
+		}
+		return mono, 0
+	}
+	if channels > 2 {
+		if allowDownmix {
+			return baseStereoKbps, 2
+		}
+		perCh := 64
+		if baseStereoKbps < 96 {
+			perCh = 44
+		} else if baseStereoKbps < 160 {
+			perCh = 52
+		}
+		scaled := int(math.Round(float64(channels*perCh)/32.0)) * 32
+		if scaled < baseStereoKbps {
+			scaled = baseStereoKbps
+		}
+		if scaled > 512 {
+			scaled = 512
+		}
+		return scaled, 0
+	}
+	return baseStereoKbps, 0
+}
+
+// CalibratedPresetCRF adjusts a 1080p H.264 baseline CRF for target resolution and codec,
+// following resolution-adaptive RF scaling (lower RF for SD/720p, higher RF for 2K/4K,
+// and a +2 size-oriented heuristic offset for HEVC/x265; hardware NVENC avoids re-adding
+// this offset in gpuEncodeArgs so hevc_nvenc does not receive a double +4 shift).
+func CalibratedPresetCRF(base1080pCRF int, encoder string, outWidth, outHeight int) int {
+	crf := base1080pCRF
+	if outWidth > 0 && outHeight > 0 {
+		shortEdge := min(outWidth, outHeight)
+		switch {
+		case shortEdge <= 576:
+			crf -= 2
+		case shortEdge <= 720:
+			crf -= 1
+		case shortEdge >= 2160:
+			crf += 2
+		case shortEdge >= 1440:
+			crf += 1
+		}
+	}
+	if strings.EqualFold(encoder, "libx265") || strings.Contains(strings.ToLower(encoder), "hevc") {
+		crf += 2
+	}
+	if crf < 1 {
+		return 1
+	}
+	if crf > 51 {
+		return 51
+	}
+	return crf
+}
+
+func CanCopyAudioCodec(codec, format string) bool {
+	c := strings.ToLower(strings.TrimSpace(codec))
+	if c == "" {
+		return false
+	}
+	if strings.EqualFold(format, "mkv") {
 		return true
 	}
-	switch strings.ToLower(v.AudioCodec) {
+	switch c {
 	case "aac", "mp3", "ac3", "eac3", "alac":
 		return true
 	default:
 		return false
 	}
+}
+
+func IsBitmapSubtitleCodec(codec string) bool {
+	switch strings.ToLower(strings.TrimSpace(codec)) {
+	case "hdmv_pgs_subtitle", "pgssub", "dvd_subtitle", "dvdsub", "vobsub", "dvb_subtitle", "dvbsub", "xsub", "hdmv_text_subtitle":
+		return true
+	default:
+		return false
+	}
+}
+
+func (v VideoInfo) CanCopyAudio(format string) bool {
+	if !v.HasAudio {
+		return false
+	}
+	if len(v.AudioStreams) > 0 {
+		for _, st := range v.AudioStreams {
+			if !CanCopyAudioCodec(st.Codec, format) {
+				return false
+			}
+		}
+		return true
+	}
+	return CanCopyAudioCodec(v.AudioCodec, format)
+}
+
+func (v VideoInfo) AudioTrackCount() int {
+	if len(v.AudioStreams) > 0 {
+		return len(v.AudioStreams)
+	}
+	if v.HasAudio {
+		return 1
+	}
+	return 0
+}
+
+func (v VideoInfo) MaxAudioChannels() int {
+	best := v.AudioChannels
+	for _, st := range v.AudioStreams {
+		if st.Channels > best {
+			best = st.Channels
+		}
+	}
+	return best
+}
+
+func (v VideoInfo) TotalAudioBitrateBps(fallbackPerTrackKbps int) float64 {
+	if !v.HasAudio {
+		return 0
+	}
+	if fallbackPerTrackKbps <= 0 {
+		fallbackPerTrackKbps = 160
+	}
+	if len(v.AudioStreams) > 0 {
+		total := 0.0
+		for _, st := range v.AudioStreams {
+			if st.Bitrate != nil && *st.Bitrate > 0 {
+				total += *st.Bitrate
+			} else {
+				rec, _ := RecommendedAudioBitrateKbps(fallbackPerTrackKbps, st.Channels, false)
+				total += float64(rec) * 1000.0
+			}
+		}
+		return total
+	}
+	if v.AudioBitrate != nil && *v.AudioBitrate > 0 {
+		return *v.AudioBitrate
+	}
+	rec, _ := RecommendedAudioBitrateKbps(fallbackPerTrackKbps, v.AudioChannels, false)
+	return float64(rec) * 1000.0
+}
+
+func (v VideoInfo) TextSubtitleStreams() []SubtitleStreamInfo {
+	var out []SubtitleStreamInfo
+	for _, st := range v.SubtitleStreams {
+		if !st.IsBitmap {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+func (v VideoInfo) HasBitmapSubtitles() bool {
+	for _, st := range v.SubtitleStreams {
+		if st.IsBitmap {
+			return true
+		}
+	}
+	return false
 }
 
 type ClipSegment struct {
@@ -251,10 +481,7 @@ func SourceVideoBitrateKbps(info VideoInfo) *float64 {
 	if info.SourceBytes > 0 && info.Duration > 0 {
 		bps := float64(info.SourceBytes) * 8.0 / info.Duration
 		if info.HasAudio {
-			audio := 160_000.0
-			if info.AudioBitrate != nil && *info.AudioBitrate > 0 {
-				audio = *info.AudioBitrate
-			}
+			audio := info.TotalAudioBitrateBps(160)
 			if bps > audio+64_000 {
 				bps -= audio
 			}
@@ -328,13 +555,27 @@ func FormatBytes(b int64) string {
 }
 
 func FormatSourceInfo(info VideoInfo) string {
-	s := fmt.Sprintf("%d × %d · %s · %s fps · %s · %s · %d 个画面轨",
+	s := fmt.Sprintf("%d × %d · %s · %s fps · %s · %s",
 		info.Width, info.Height, FormatTime(info.Duration),
-		trimFloat(info.FrameRate, 2), FormatBytes(info.SourceBytes), info.VideoCodec, info.VideoTrackCount)
+		trimFloat(info.FrameRate, 2), FormatBytes(info.SourceBytes), info.VideoCodec)
+	if info.VideoTrackCount > 1 {
+		s += fmt.Sprintf(" · %d 个画面轨", info.VideoTrackCount)
+	}
+	if ac := info.AudioTrackCount(); ac > 1 {
+		s += fmt.Sprintf(" · %d 条音轨", ac)
+	} else if ac == 1 && info.AudioChannels > 2 {
+		s += fmt.Sprintf(" · %d 声道音频", info.AudioChannels)
+	}
+	if sc := len(info.SubtitleStreams); sc > 0 {
+		s += fmt.Sprintf(" · %d 条字幕", sc)
+	}
 	if info.IsHDR() {
-		s += " · HDR（重新编码时转换为 SDR）"
+		s += " · HDR（重编码时转为 SDR）"
 	} else if info.DolbyVisionProfile > 0 {
 		s += " · Dolby Vision"
+	}
+	if info.IsInterlaced() {
+		s += " · 隔行扫描"
 	}
 	return s
 }

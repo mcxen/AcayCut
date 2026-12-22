@@ -2,350 +2,326 @@ package editor
 
 import (
 	"fmt"
-	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/mcxen/AcayCut/internal/media"
+	kline "github.com/mcxen/AcayCut/internal/kubaiicon/line"
 	appupdater "github.com/mcxen/AcayCut/internal/updater"
 )
 
-func (a *AppState) renderSettingsWindow() {
-	c := ui.Current()
-	light := *ui.LightTheme()
-	light.TooltipDelay = 350 * time.Millisecond
-	light.TooltipWarm = 400 * time.Millisecond
-	dark := *ui.DarkTheme()
-	dark.TooltipDelay = 350 * time.Millisecond
-	dark.TooltipWarm = 400 * time.Millisecond
-	c.SetThemes(&light, &dark)
-	c.SetTooltipStyle(styleTooltip)
-
-	ui.Shortcut(ui.Cmd, ui.KeyW, a.CloseSettingsWindow)
-	ui.Shortcut(0, ui.KeyEscape, func() {
-		if !c.FocusTakesText() {
-			a.CloseSettingsWindow()
-		}
-	})
-
-	tabs := []struct {
-		key   string
-		label string
-		icon  *ui.SVG
-	}{
-		{"general", "通用", iconSettings},
-		{"export", "导出与压缩", iconCompress},
-		{"performance", "性能与硬件", iconBolt},
-		{"updates", "更新与关于", iconUpdate},
+func (a *AppState) OpenSettingsWindow() {
+	if a.settingsWin != nil && !a.settingsWin.IsDestroyed() {
+		a.settingsWin.Show()
+		a.settingsWin.Focus()
+		return
 	}
 
-	ui.Column().Style(styleRoot).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-			// Left navigation sidebar
-			ui.Column().Style(
-				s.Width(168), s.NoShrink(true), s.Height(s.Fill),
-				s.Padding(14, 10), s.Gap(4),
-				s.Background(colorHeaderBg),
-				s.BorderWidth(0, 1, 0, 0),
-				s.BorderColor(s.Palette.Border),
-			).Children(func() {
-				for _, tab := range tabs {
-					t := tab
-					isActive := func() bool { return a.SettingsTab.Get() == t.key }
-					ui.Button("").
-						Label(t.label).
-						Style(
-							s.Width(s.Fill),
-							s.Padding(8, 10),
-							s.Gap(8),
-							s.Radius(8),
-							s.Align(s.Center),
-							s.Justify(s.Start),
-							s.Background(s.Transparent),
-							s.BorderWidth(0),
-							s.FontSize(13),
-							s.FontWeight(s.Medium),
-							s.TextColor(s.Palette.TextMuted),
-							s.Cursor(s.CursorPointer),
-							s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
-							s.Pressed(s.Scale(0.98)),
-							s.When(isActive, s.Of(
-								s.Background(colorRowActive),
-								s.TextColor(s.Palette.Accent),
-								s.FontWeight(s.Semibold),
-							)),
-							ui.Animate(trPress),
-						).
-						OnClick(func() { a.SettingsTab.Set(t.key) }).
-						Children(func() {
-							ui.Icon(t.icon).Style(s.Width(15), s.Height(15))
-							ui.Text(t.label).Style(s.NoWrap(true))
-						})
-				}
-			})
+	a.AutoUpdateChecks.Set(updater.AutomaticChecks())
+	a.AutoUpdateDownloads.Set(updater.AutomaticDownloads())
+	src := appupdater.LoadSource()
+	a.UpdateSource.Set(src)
+	a.UpdateSourceLabel.Set(appupdater.SourceName(src))
 
-			// Right content panel
-			ui.ScrollView().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Padding(18, 20), s.Gap(14)).Children(func() {
-					ui.Show(func() bool { return a.SettingsTab.Get() == "general" }, a.renderSettingsGeneral)
-					ui.Show(func() bool { return a.SettingsTab.Get() == "export" }, a.renderSettingsExport)
-					ui.Show(func() bool { return a.SettingsTab.Get() == "performance" }, a.renderSettingsPerformance)
-					ui.Show(func() bool { return a.SettingsTab.Get() == "updates" }, a.renderSettingsUpdates)
-				})
-			})
-		})
-
-		// Footer bar
-		ui.Row().Style(
-			s.Width(s.Fill), s.Padding(10, 16), s.Align(s.Center), s.Justify(s.SpaceBetween),
-			s.Background(colorHeaderBg),
-			s.BorderWidth(1, 0, 0, 0),
-			s.BorderColor(s.Palette.Border),
-		).Children(func() {
-			ui.Button("恢复默认设置").
-				Tooltip("将所有偏好设置恢复为出厂默认值").
-				Style(stylePillButton).
-				OnClick(a.ResetSettingsToDefaults)
-			ui.Text("修改后自动保存").Style(styleMutedSmall)
-		})
+	var win *mygo.Window
+	win = mygo.NewWindow(mygo.WindowOptions{
+		Title:             "设置",
+		Parent:            a.win,
+		Width:             560,
+		Height:            620,
+		MinWidth:          480,
+		MinHeight:         460,
+		StateKey:          "settings",
+		DisableMaximize:   true,
+		DisableFullScreen: true,
+		BackgroundColor:   "light-dark(#F5F6F8, #14161A)",
+		Vibrancy:          mygo.VibrancyUnderWindow,
+		Content: ui.View(func() {
+			a.renderSettingsWindow(win)
+		}),
+	})
+	win.SetMenu(mygo.NewMenu(nil))
+	a.settingsWin = win
+	win.OnClosed(func() {
+		if a.settingsWin == win {
+			a.settingsWin = nil
+		}
 	})
 }
 
-func (a *AppState) renderSettingsGeneral() {
-	ui.Text("通用").Style(s.FontSize(16), s.FontWeight(s.Semibold))
+func (a *AppState) CloseSettingsWindow() {
+	if a.settingsWin != nil && !a.settingsWin.IsDestroyed() {
+		a.settingsWin.Close()
+	}
+}
 
-	ui.Column().Style(styleCard, s.Gap(10)).Children(func() {
-		ui.Text("外观").Style(styleSectionTitle)
-		ui.Row().Style(styleSettingRow).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Text("界面主题").Style(s.FontSize(13), s.FontWeight(s.Medium))
-				ui.Text("选择浅色、深色或跟随系统外观").Style(styleMutedSmall)
-			})
-			ui.Select(a.SettingsTheme, themeOptions).Label("界面主题").
-				Style(s.Width(148)).
-				OnChange(a.OnSettingsGeneralChanged)
-		})
+func (a *AppState) renderSettingsWindow(win *mygo.Window) {
+	c := ui.Current()
+	applyWindowThemes(c)
+
+	vibrant := c.Vibrancy()
+	c.Root().Style(s.Dynamic(func() s.Attr {
+		if vibrant.Get() {
+			return s.Background(s.Transparent)
+		}
+		return s.Attr{}
+	}))
+
+	ui.Shortcut(0, ui.KeyEscape, func() {
+		if !c.FocusTakesText() && win != nil && !win.IsDestroyed() {
+			win.Close()
+		}
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyW, func() {
+		if win != nil && !win.IsDestroyed() {
+			win.Close()
+		}
 	})
 
-	ui.Column().Style(styleCard, s.Gap(10)).Children(func() {
-		ui.Text("文件与编辑").Style(styleSectionTitle)
-		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Text("默认导出目录").Style(s.FontSize(13), s.FontWeight(s.Medium))
-					ui.Text(func() string {
-						if dir := strings.TrimSpace(a.SettingsDefaultOutputDir.Get()); dir != "" {
-							return dir
-						}
-						return "未指定（默认保存到原视频所在文件夹）"
-					}).Tooltip(func() string {
-						if dir := strings.TrimSpace(a.SettingsDefaultOutputDir.Get()); dir != "" {
-							return dir
-						}
-						return "默认保存到原视频所在文件夹"
-					}).Style(styleMutedSmall, s.SingleLine(true))
+	updaterEnabled := mygo.Updater.Enabled()
+	configPath, _ := SettingsPath()
+
+	ui.Column().Style(styleRoot, s.When(vibrant.Get, s.Background(s.Transparent))).Children(func() {
+		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(12)).Children(func() {
+				// 外观
+				ui.Column().Style(styleCard, s.Gap(10)).Children(func() {
+					ui.Text("外观").Style(styleSectionTitle)
+
+					ui.Row().Style(styleSettingRow).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Text("主题").Style(s.FontSize(13), s.FontWeight(s.Medium))
+							ui.Text("切换浅色、深色或跟随系统外观").Style(styleMutedSmall)
+						})
+						ui.Select(a.ThemeSetting, themeOptions).
+							Label("主题").
+							Style(s.Width(168)).
+							OnChange(a.OnThemeSettingChanged)
+					})
 				})
-				ui.Row().Style(s.Gap(6), s.NoShrink(true)).Children(func() {
-					ui.Button("选择目录…").Style(stylePillButton).OnClick(a.ChooseDefaultOutputDirDialog)
-					ui.Show(func() bool { return strings.TrimSpace(a.SettingsDefaultOutputDir.Get()) != "" }, func() {
-						ui.Button("清除").Tooltip("恢复为跟随原视频所在文件夹").
-							Style(stylePillButton).
-							OnClick(a.ClearDefaultOutputDir)
+
+				// 导出与输出
+				ui.Column().Style(styleCard, s.Gap(10)).Children(func() {
+					ui.Text("导出与输出").Style(styleSectionTitle)
+
+					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+						ui.Row().Style(styleSettingRow).Children(func() {
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+								ui.Text("默认输出目录").Style(s.FontSize(13), s.FontWeight(s.Medium))
+								ui.Text(func() string {
+									dir := a.DefaultOutputDir.Get()
+									if dir == "" {
+										return "跟随源视频所在目录"
+									}
+									return dir
+								}).Tooltip(func() string {
+									dir := a.DefaultOutputDir.Get()
+									if dir == "" {
+										return "未指定固定目录，默认保存到源视频所在文件夹"
+									}
+									return dir
+								}).Style(styleMutedSmall, s.SingleLine(true))
+							})
+							ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+								ui.Show(func() bool { return a.DefaultOutputDir.Get() != "" }, func() {
+									ui.Button("跟随源文件").
+										Label("恢复跟随源视频目录").
+										Tooltip("清空固定输出目录，恢复保存到源视频所在目录").
+										Style(stylePillButton, s.Padding(5, 10)).
+										OnClick(a.ClearDefaultOutputDir)
+								})
+								dirHovered := ui.NewSignal(false)
+								ui.Button("").
+									Label("选择默认输出目录").
+									Tooltip("选择导出、压缩与瘦身的默认保存位置").
+									Style(stylePillButton, s.Padding(5, 11)).
+									OnHover(dirHovered.Set).
+									OnClick(a.ChooseDefaultOutputDirDialog).
+									Children(func() {
+										kubaiLine(kline.FolderOpen(), 13, withLineHovered(dirHovered))
+										ui.Text("选择目录…").Style(s.NoWrap(true))
+									})
+							})
+						})
+					})
+
+					ui.Divider()
+
+					ui.Row().Style(styleSettingRow).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Text("默认导出格式").Style(s.FontSize(13), s.FontWeight(s.Medium))
+							ui.Text("应用于剪辑导出与视频压缩的默认容器格式").Style(styleMutedSmall)
+						})
+						ui.Select(a.DefaultExportFormat, defaultFormatOptions).
+							Label("默认导出格式").
+							Style(s.Width(168)).
+							OnChange(a.OnDefaultExportFormatChanged)
+					})
+				})
+
+				// 压缩与性能
+				ui.Column().Style(styleCard, s.Gap(10)).Children(func() {
+					ui.Text("压缩与性能").Style(styleSectionTitle)
+
+					ui.Row().Style(styleSettingRow).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Text("默认压缩预设").Style(s.FontSize(13), s.FontWeight(s.Medium))
+							ui.Text("启动时压缩面板默认选中的自动档策略").Style(styleMutedSmall)
+						})
+						ui.Select(a.DefaultCompPreset, defaultCompPresetOptions).
+							Label("默认压缩预设").
+							Style(s.Width(168)).
+							OnChange(a.OnDefaultCompPresetChanged)
+					})
+
+					ui.Divider()
+
+					ui.Row().Style(styleSettingRow).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Text("默认编码器").Style(s.FontSize(13), s.FontWeight(s.Medium))
+							ui.Text("视频压缩默认使用的视频编码格式").Style(styleMutedSmall)
+						})
+						ui.Select(a.DefaultEncoder, defaultEncoderOptions).
+							Label("默认编码器").
+							Style(s.Width(168)).
+							OnChange(a.OnDefaultEncoderChanged)
+					})
+
+					ui.Divider()
+
+					ui.Row().Style(styleSettingRow).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Text("硬件加速（GPU 编码）").Style(s.FontSize(13), s.FontWeight(s.Medium))
+							ui.Text(func() string {
+								g := a.GPUInfo.Get()
+								if !g.Available() {
+									return "当前设备未检测到可用 GPU 硬件编码器，将使用 CPU 编码"
+								}
+								return "已检测到 " + g.Summary()
+							}).Style(styleMutedSmall)
+						})
+						ui.Switch(a.HardwareAccelPref, "").
+							Label("硬件加速（GPU 编码）").
+							Disabled(func() bool {
+								return !a.GPUInfo.Get().Available() || a.ExportRunning.Get() || a.SlimRunning.Get()
+							}).
+							OnChange(a.OnHardwareAccelChanged)
+					})
+
+					ui.Divider()
+
+					ui.Row().Style(styleSettingRow).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Text("并行任务数").Style(s.FontSize(13), s.FontWeight(s.Medium))
+							ui.Text("多片段导出与智能瘦身采样分析时的并发 FFmpeg 数").Style(styleMutedSmall)
+						})
+						ui.Select(a.MaxParallelTasks, parallelTaskOptions).
+							Label("并行任务数").
+							Style(s.Width(168)).
+							OnChange(a.OnMaxParallelTasksChanged)
+					})
+				})
+
+				// 软件更新
+				ui.Column().Style(styleCard, s.Gap(10)).Children(func() {
+					ui.Text("软件更新").Style(styleSectionTitle)
+
+					ui.Row().Style(styleSettingRow).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Text("自动检查更新").Style(s.FontSize(13), s.FontWeight(s.Medium))
+							ui.Text(func() string {
+								if !updaterEnabled {
+									return "当前为开发版或由包管理器安装，不支持自动更新"
+								}
+								return "启动后每天在后台检查一次新版本"
+							}).Style(styleMutedSmall)
+						})
+						ui.Switch(a.AutoUpdateChecks, "").
+							Label("自动检查更新").
+							Disabled(!updaterEnabled).
+							OnChange(a.OnAutoUpdateChecksChanged)
+					})
+
+					ui.Divider()
+
+					ui.Row().Style(styleSettingRow).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Text("自动下载更新").Style(s.FontSize(13), s.FontWeight(s.Medium))
+							ui.Text("发现新版本时自动在后台下载安装包").Style(styleMutedSmall)
+						})
+						ui.Switch(a.AutoUpdateDownloads, "").
+							Label("自动下载更新").
+							Disabled(func() bool {
+								return !updaterEnabled || !a.AutoUpdateChecks.Get()
+							}).
+							OnChange(a.OnAutoUpdateDownloadsChanged)
+					})
+
+					ui.Divider()
+
+					ui.Row().Style(styleSettingRow).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Text("更新来源").Style(s.FontSize(13), s.FontWeight(s.Medium))
+							ui.Text("中文环境选择「自动」时优先使用镜像并校验签名").Style(styleMutedSmall)
+						})
+						ui.Select(a.UpdateSourceLabel, updateSourceOptions).
+							Label("更新来源").
+							Disabled(!updaterEnabled).
+							Style(s.Width(168)).
+							OnChange(a.OnUpdateSourceLabelChanged)
+					})
+
+					ui.Divider()
+
+					ui.Row().Style(styleSettingRow).Children(func() {
+						ui.Text(func() string {
+							ver := appupdater.VersionString()
+							if next := a.UpdateAvailable.Get(); next != "" {
+								return fmt.Sprintf("当前版本 %s · 发现新版本 %s", ver, next)
+							}
+							if t := updater.LastCheck(); !t.IsZero() {
+								return fmt.Sprintf("当前版本 %s · 上次检查 %s", ver, t.Local().Format("01-02 15:04"))
+							}
+							return fmt.Sprintf("当前版本 %s", ver)
+						}).Style(styleMutedSmall)
+
+						ui.Button("检查更新…").
+							Label("立即检查更新").
+							Style(stylePillButton, s.Padding(5, 12)).
+							OnClick(updater.CheckForUpdates)
 					})
 				})
 			})
 		})
 
-		ui.Divider()
-
-		ui.Row().Style(styleSettingRow).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Text("多视频统一裁剪比例").Style(s.FontSize(13), s.FontWeight(s.Medium))
-				ui.Text("在视频队列中调整裁剪比例时同步适配其他视频").Style(styleMutedSmall)
-			})
-			ui.Switch(a.SharedCrop, "").Label("多视频统一裁剪比例").
-				OnChange(func() {
-					a.SyncCropNow()
-					a.SaveCurrentSettings()
-				})
-		})
-	})
-}
-
-func (a *AppState) renderSettingsExport() {
-	ui.Text("导出与压缩").Style(s.FontSize(16), s.FontWeight(s.Semibold))
-
-	ui.Column().Style(styleCard, s.Gap(8)).Children(func() {
-		ui.Text("剪辑默认导出").Style(styleSectionTitle)
-
-		ui.Row().Style(styleSettingRow).Children(func() {
-			ui.Text("默认导出方式").Style(s.FontSize(13))
-			ui.Select(a.SettingsDefaultExportMode, exportModeOptions).Label("默认导出方式").
-				Style(s.Width(168)).
-				OnChange(a.OnSettingsExportChanged)
-		})
-
-		ui.Row().Style(styleSettingRow).Children(func() {
-			ui.Text("默认输出容器").Style(s.FontSize(13))
-			ui.Select(a.SettingsDefaultExportFormat, defaultFormatOptions).Label("默认输出容器").
-				Style(s.Width(168)).
-				OnChange(a.OnSettingsExportChanged)
-		})
-
-		ui.Row().Style(styleSettingRow).Children(func() {
-			ui.Text("精确导出默认画质").Style(s.FontSize(13))
-			ui.Select(a.SettingsDefaultExportQuality, exportQualityOptions).Label("精确导出默认画质").
-				Style(s.Width(168)).
-				OnChange(a.OnSettingsExportChanged)
-		})
-	})
-
-	ui.Column().Style(styleCard, s.Gap(8)).Children(func() {
-		ui.Text("压缩与瘦身默认项").Style(styleSectionTitle)
-
-		ui.Row().Style(styleSettingRow).Children(func() {
-			ui.Text("默认压缩模式").Style(s.FontSize(13))
-			ui.Select(a.SettingsDefaultCompMode, compModeOptions).Label("默认压缩模式").
-				Style(s.Width(186)).
-				OnChange(a.OnSettingsExportChanged)
-		})
-
-		ui.Row().Style(styleSettingRow).Children(func() {
-			ui.Text("默认压缩编码").Style(s.FontSize(13))
-			ui.Select(a.SettingsDefaultCompCodec, codecOptions).Label("默认压缩编码").
-				Style(s.Width(168)).
-				OnChange(a.OnSettingsExportChanged)
-		})
-
-		ui.Row().Style(styleSettingRow).Children(func() {
-			ui.Text("默认瘦身编码").Style(s.FontSize(13))
-			ui.Select(a.SettingsDefaultSlimCodec, codecOptions).Label("默认瘦身编码").
-				Style(s.Width(168)).
-				OnChange(a.OnSettingsExportChanged)
-		})
-
-		ui.Divider()
-
-		ui.Row().Style(styleSettingRow).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Text("防体积膨胀保护").Style(s.FontSize(13), s.FontWeight(s.Medium))
-				ui.Text("按源视频码率动态限制编码上限；若输出未小于原文件则自动收紧重试，避免越压越大").Style(styleMutedSmall)
-			})
-			ui.Switch(a.SettingsPreventSizeIncrease, "").Label("防体积膨胀保护").
-				OnChange(a.OnSettingsPreventSizeChanged)
-		})
-	})
-}
-
-func (a *AppState) renderSettingsPerformance() {
-	ui.Text("性能与硬件").Style(s.FontSize(16), s.FontWeight(s.Semibold))
-
-	ui.Column().Style(styleCard, s.Gap(10)).Children(func() {
-		ui.Text("硬件加速").Style(styleSectionTitle)
-
-		ui.Row().Style(styleSettingRow).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Text("启用 GPU 硬件加速").Style(s.FontSize(13), s.FontWeight(s.Medium))
-				ui.Text(func() string {
-					g := a.GPUInfo.Get()
-					if !g.Available() {
-						return "当前未检测到可用硬件编码器，将使用 CPU 编码"
+		ui.Row().Style(styleFooter, s.When(vibrant.Get, s.Background(colorHeaderVibrant)), s.MinHeight(52), s.Padding(8, 16)).Children(func() {
+			ui.Text(a.SettingsStatus).
+				Tooltip(func() string {
+					if configPath != "" {
+						return "配置文件位置：" + configPath
 					}
-					return "已检测到 " + g.Summary() + "（关闭后将使用 CPU 编码以获得更高压缩率）"
-				}).Style(styleMutedSmall)
+					return a.SettingsStatus.Get()
+				}).
+				Style(styleMutedSmall, s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+
+			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				ui.Button("恢复默认").
+					Label("恢复默认设置").
+					Tooltip("将所有设置项恢复为默认值").
+					Style(stylePillButton, s.Padding(6, 12)).
+					OnClick(a.ResetDefaultSettings)
+
+				ui.PrimaryButton("完成").
+					Label("关闭设置窗口").
+					Style(stylePrimaryCTA, s.Padding(6, 16), s.FontSize(12)).
+					OnClick(func() {
+						if win != nil && !win.IsDestroyed() {
+							win.Close()
+						}
+					})
 			})
-			ui.Switch(a.UseGPU, "").Label("启用 GPU 硬件加速").
-				Disabled(func() bool { return !a.GPUInfo.Get().Available() || a.ExportRunning.Get() || a.SlimRunning.Get() }).
-				OnChange(a.OnSettingsGPUChanged)
-		})
-
-		ui.Divider()
-
-		ui.Row().Style(styleSettingRow).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Text("多片段并行导出数").Style(s.FontSize(13), s.FontWeight(s.Medium))
-				ui.Text("自动模式会按 CPU / GPU 能力分配；调低可减少磁盘与内存占用").Style(styleMutedSmall)
-			})
-			ui.Select(a.SettingsParallelExports, parallelExportOptions).Label("多片段并行导出数").
-				Style(s.Width(120)).
-				OnChange(a.OnSettingsParallelChanged)
-		})
-	})
-}
-
-func (a *AppState) renderSettingsUpdates() {
-	ui.Text("更新与关于").Style(s.FontSize(16), s.FontWeight(s.Semibold))
-
-	ui.Column().Style(styleCard, s.Gap(10)).Children(func() {
-		ui.Text("软件更新").Style(styleSectionTitle)
-
-		ui.Row().Style(styleSettingRow).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Text(fmt.Sprintf("AcayCut %s", appupdater.VersionString())).Style(s.FontSize(13), s.FontWeight(s.Semibold))
-				ui.Text(func() string {
-					if !mygo.Updater.Enabled() {
-						return "开发版或包管理器安装，不支持应用内自动更新"
-					}
-					if next := a.UpdateAvailable.Get(); next != "" {
-						return fmt.Sprintf("发现新版本 %s，点击右侧按钮立即更新", next)
-					}
-					if t := updater.LastCheck(); !t.IsZero() {
-						return "上次检查：" + t.Local().Format("2006-01-02 15:04")
-					}
-					return "已是最新版本"
-				}).Style(styleMutedSmall)
-			})
-			ui.Button("检查更新…").Style(stylePillButton).OnClick(func() {
-				updater.CheckForUpdates()
-			})
-		})
-
-		ui.Divider()
-
-		ui.Row().Style(styleSettingRow).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Text("每天自动检查更新").Style(s.FontSize(13), s.FontWeight(s.Medium))
-				ui.Text("后台静默检查新版本并在顶部显示提示").Style(styleMutedSmall)
-			})
-			ui.Switch(a.SettingsAutoUpdate, "").Label("每天自动检查更新").
-				Disabled(func() bool { return !mygo.Updater.Enabled() }).
-				OnChange(a.OnSettingsAutoUpdateChanged)
-		})
-
-		ui.Row().Style(styleSettingRow).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Text("更新下载源").Style(s.FontSize(13), s.FontWeight(s.Medium))
-				ui.Text("自动模式在中文环境下优先使用镜像并校验签名，失败自动回退 GitHub").Style(styleMutedSmall)
-			})
-			ui.Select(a.SettingsUpdateSource, updateSourceOptions).Label("更新下载源").
-				Style(s.Width(148)).
-				OnChange(a.OnSettingsUpdateSourceChanged)
-		})
-	})
-
-	ui.Column().Style(styleCard, s.Gap(6)).Children(func() {
-		ui.Text("媒体引擎状态").Style(styleSectionTitle)
-
-		ffmpegPath, ffmpegErr := media.Resolve("ffmpeg")
-		ffprobePath, ffprobeErr := media.Resolve("ffprobe")
-		if ffmpegErr != nil {
-			ffmpegPath = "未找到"
-		}
-		if ffprobeErr != nil {
-			ffprobePath = "未找到"
-		}
-
-		ui.Row().Style(styleSettingRow).Children(func() {
-			ui.Text("FFmpeg").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Width(68))
-			ui.Text(ffmpegPath).Tooltip(ffmpegPath).Style(styleMutedSmall, s.Grow(1), s.SingleLine(true))
-		})
-		ui.Row().Style(styleSettingRow).Children(func() {
-			ui.Text("FFprobe").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Width(68))
-			ui.Text(ffprobePath).Tooltip(ffprobePath).Style(styleMutedSmall, s.Grow(1), s.SingleLine(true))
 		})
 	})
 }
