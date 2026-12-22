@@ -218,7 +218,7 @@ func testEncoderWorks(parent context.Context, ffmpeg, encoder string) bool {
 	return cmd.Run() == nil
 }
 
-func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, videoBitrateKbps *float64) []string {
+func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, videoBitrateKbps, maxVideoBitrateKbps *float64) []string {
 	crf := quality
 	if crf < 1 {
 		crf = 1
@@ -229,6 +229,32 @@ func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, vi
 
 	args := []string{"-c:v", hwEncoder}
 
+	// For hardware encoders whose constant-quality modes ignore -maxrate (VideoToolbox,
+	// QSV, AMF CQP, Media Foundation), derive a constrained VBR target bitrate from the cap.
+	cappedTarget := func(capKbps float64) (targetK, maxK, bufK float64) {
+		maxK = math.Max(64, capKbps)
+		ratio := 0.84
+		switch {
+		case crf >= 28:
+			ratio = 0.72
+		case crf >= 24:
+			ratio = 0.78
+		}
+		targetK = math.Max(64, maxK*ratio)
+		bufK = math.Max(128, maxK*2)
+		return targetK, maxK, bufK
+	}
+
+	explicitRate := func(br float64) (targetK, maxK, bufK float64) {
+		targetK = math.Max(64, br)
+		maxK = math.Max(64, targetK*1.35)
+		if maxVideoBitrateKbps != nil && *maxVideoBitrateKbps >= 64 && *maxVideoBitrateKbps < maxK {
+			maxK = math.Max(targetK, *maxVideoBitrateKbps)
+		}
+		bufK = math.Max(128, maxK*2)
+		return targetK, maxK, bufK
+	}
+
 	switch backend {
 	case GPUVideoToolbox:
 		args = append(args, "-pix_fmt", "yuv420p", "-allow_sw", "1", "-realtime", "0")
@@ -236,19 +262,26 @@ func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, vi
 			args = append(args, "-prio_speed", "1")
 		}
 		if videoBitrateKbps != nil {
-			br := math.Max(64, *videoBitrateKbps)
+			targetK, maxK, bufK := explicitRate(*videoBitrateKbps)
 			args = append(args,
-				"-b:v", fmt.Sprintf("%.0fk", br),
-				"-maxrate", fmt.Sprintf("%.0fk", math.Max(64, br*1.5)),
-				"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, br*2)),
+				"-b:v", fmt.Sprintf("%.0fk", targetK),
+				"-maxrate", fmt.Sprintf("%.0fk", maxK),
+				"-bufsize", fmt.Sprintf("%.0fk", bufK),
+			)
+		} else if maxVideoBitrateKbps != nil && *maxVideoBitrateKbps >= 64 {
+			targetK, maxK, bufK := cappedTarget(*maxVideoBitrateKbps)
+			args = append(args,
+				"-b:v", fmt.Sprintf("%.0fk", targetK),
+				"-maxrate", fmt.Sprintf("%.0fk", maxK),
+				"-bufsize", fmt.Sprintf("%.0fk", bufK),
 			)
 		} else {
-			qv := int(math.Round(100.0 - float64(crf)*1.45))
+			qv := int(math.Round(100.0 - float64(crf)*1.65))
 			if qv < 20 {
 				qv = 20
 			}
-			if qv > 92 {
-				qv = 92
+			if qv > 82 {
+				qv = 82
 			}
 			args = append(args, "-q:v", strconv.Itoa(qv))
 		}
@@ -263,11 +296,20 @@ func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, vi
 		}
 		args = append(args, "-preset", nvPreset, "-multipass", "disabled", "-pix_fmt", "yuv420p", "-rc", "vbr")
 		if videoBitrateKbps != nil {
-			br := math.Max(64, *videoBitrateKbps)
+			targetK, maxK, bufK := explicitRate(*videoBitrateKbps)
 			args = append(args,
-				"-b:v", fmt.Sprintf("%.0fk", br),
-				"-maxrate", fmt.Sprintf("%.0fk", math.Max(64, br*1.5)),
-				"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, br*2)),
+				"-b:v", fmt.Sprintf("%.0fk", targetK),
+				"-maxrate", fmt.Sprintf("%.0fk", maxK),
+				"-bufsize", fmt.Sprintf("%.0fk", bufK),
+			)
+		} else if maxVideoBitrateKbps != nil && *maxVideoBitrateKbps >= 64 {
+			maxK := math.Max(64, *maxVideoBitrateKbps)
+			bufK := math.Max(128, maxK*2)
+			args = append(args,
+				"-cq", strconv.Itoa(crf),
+				"-b:v", "0",
+				"-maxrate", fmt.Sprintf("%.0fk", maxK),
+				"-bufsize", fmt.Sprintf("%.0fk", bufK),
 			)
 		} else {
 			args = append(args, "-cq", strconv.Itoa(crf), "-b:v", "0")
@@ -280,11 +322,18 @@ func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, vi
 		}
 		args = append(args, "-preset", qsvPreset, "-pix_fmt", "nv12")
 		if videoBitrateKbps != nil {
-			br := math.Max(64, *videoBitrateKbps)
+			targetK, maxK, bufK := explicitRate(*videoBitrateKbps)
 			args = append(args,
-				"-b:v", fmt.Sprintf("%.0fk", br),
-				"-maxrate", fmt.Sprintf("%.0fk", math.Max(64, br*1.5)),
-				"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, br*2)),
+				"-b:v", fmt.Sprintf("%.0fk", targetK),
+				"-maxrate", fmt.Sprintf("%.0fk", maxK),
+				"-bufsize", fmt.Sprintf("%.0fk", bufK),
+			)
+		} else if maxVideoBitrateKbps != nil && *maxVideoBitrateKbps >= 64 {
+			targetK, maxK, bufK := cappedTarget(*maxVideoBitrateKbps)
+			args = append(args,
+				"-b:v", fmt.Sprintf("%.0fk", targetK),
+				"-maxrate", fmt.Sprintf("%.0fk", maxK),
+				"-bufsize", fmt.Sprintf("%.0fk", bufK),
 			)
 		} else {
 			args = append(args, "-global_quality", strconv.Itoa(crf))
@@ -297,12 +346,20 @@ func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, vi
 		}
 		args = append(args, "-quality", amfQual, "-pix_fmt", "yuv420p")
 		if videoBitrateKbps != nil {
-			br := math.Max(64, *videoBitrateKbps)
+			targetK, maxK, bufK := explicitRate(*videoBitrateKbps)
 			args = append(args,
 				"-rc", "vbr_latency",
-				"-b:v", fmt.Sprintf("%.0fk", br),
-				"-maxrate", fmt.Sprintf("%.0fk", math.Max(64, br*1.5)),
-				"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, br*2)),
+				"-b:v", fmt.Sprintf("%.0fk", targetK),
+				"-maxrate", fmt.Sprintf("%.0fk", maxK),
+				"-bufsize", fmt.Sprintf("%.0fk", bufK),
+			)
+		} else if maxVideoBitrateKbps != nil && *maxVideoBitrateKbps >= 64 {
+			targetK, maxK, bufK := cappedTarget(*maxVideoBitrateKbps)
+			args = append(args,
+				"-rc", "vbr_latency",
+				"-b:v", fmt.Sprintf("%.0fk", targetK),
+				"-maxrate", fmt.Sprintf("%.0fk", maxK),
+				"-bufsize", fmt.Sprintf("%.0fk", bufK),
 			)
 		} else {
 			args = append(args, "-rc", "cqp", "-qp_i", strconv.Itoa(crf), "-qp_p", strconv.Itoa(crf))
@@ -313,6 +370,9 @@ func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, vi
 		if videoBitrateKbps != nil {
 			br := math.Max(64, *videoBitrateKbps)
 			args = append(args, "-b:v", fmt.Sprintf("%.0fk", br))
+		} else if maxVideoBitrateKbps != nil && *maxVideoBitrateKbps >= 64 {
+			targetK, _, _ := cappedTarget(*maxVideoBitrateKbps)
+			args = append(args, "-b:v", fmt.Sprintf("%.0fk", targetK))
 		} else {
 			q := 100 - crf*2
 			if q < 20 {

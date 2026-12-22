@@ -30,6 +30,7 @@ type ExportOptions struct {
 	Quality               int
 	Format                string
 	VideoBitrateKbps      *float64
+	MaxVideoBitrateKbps   *float64
 	MaxEdge               int
 	MaxFPS                float64
 	AudioBitrateKbps      int
@@ -706,15 +707,19 @@ func Export(ctx context.Context, opts ExportOptions) error {
 		activeEncoder := encoder
 		if useHW && hwEncoder != "" {
 			activeEncoder = hwEncoder
-			args = append(args, gpuEncodeArgs(opts.GPU.Backend, hwEncoder, preset, opts.Quality, opts.VideoBitrateKbps)...)
+			args = append(args, gpuEncodeArgs(opts.GPU.Backend, hwEncoder, preset, opts.Quality, opts.VideoBitrateKbps, opts.MaxVideoBitrateKbps)...)
 		} else {
 			args = append(args, "-c:v", encoder, "-preset", preset, "-pix_fmt", "yuv420p")
 			if opts.VideoBitrateKbps != nil {
 				br := math.Max(64, *opts.VideoBitrateKbps)
+				maxR := math.Max(64, br*1.35)
+				if opts.MaxVideoBitrateKbps != nil && *opts.MaxVideoBitrateKbps >= 64 && *opts.MaxVideoBitrateKbps < maxR {
+					maxR = math.Max(br, *opts.MaxVideoBitrateKbps)
+				}
 				args = append(args,
 					"-b:v", fmt.Sprintf("%.0fk", br),
-					"-maxrate", fmt.Sprintf("%.0fk", math.Max(64, br*1.5)),
-					"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, br*2)),
+					"-maxrate", fmt.Sprintf("%.0fk", maxR),
+					"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, maxR*2)),
 				)
 			} else {
 				q := opts.Quality
@@ -725,6 +730,14 @@ func Export(ctx context.Context, opts ExportOptions) error {
 					q = 51
 				}
 				args = append(args, "-crf", strconv.Itoa(q))
+				if opts.MaxVideoBitrateKbps != nil && *opts.MaxVideoBitrateKbps >= 64 {
+					capK := math.Max(64, *opts.MaxVideoBitrateKbps)
+					bufK := math.Max(128, capK*2)
+					args = append(args,
+						"-maxrate", fmt.Sprintf("%.0fk", capK),
+						"-bufsize", fmt.Sprintf("%.0fk", bufK),
+					)
+				}
 			}
 		}
 		if info.IsHDR() {
@@ -754,14 +767,25 @@ func Export(ctx context.Context, opts ExportOptions) error {
 			audioFilters = append(audioFilters, fmt.Sprintf("afade=t=out:st=%s:d=%s", numStr(math.Max(0, outputDuration-seg.FadeOut)), numStr(seg.FadeOut)))
 		}
 		if opts.IncludeAudio {
-			canStreamCopyAudio := opts.CopyAudio || (len(audioFilters) == 0 && opts.AudioBitrateKbps == 0 && info.CanCopyAudio(format))
+			srcAudioNotHigher := info.AudioBitrate != nil && *info.AudioBitrate > 0 && (*info.AudioBitrate/1000.0) <= float64(audioRate)*1.05
+			canStreamCopyAudio := opts.CopyAudio || (len(audioFilters) == 0 && info.CanCopyAudio(format) && (opts.AudioBitrateKbps == 0 || srcAudioNotHigher))
 			if !canStreamCopyAudio && len(audioFilters) > 0 {
 				args = append(args, "-af", strings.Join(audioFilters, ","))
 			}
 			if canStreamCopyAudio {
 				args = append(args, "-c:a", "copy")
 			} else {
-				args = append(args, "-c:a", "aac", "-b:a", fmt.Sprintf("%dk", audioRate))
+				effectiveAudioRate := audioRate
+				if info.AudioBitrate != nil && *info.AudioBitrate > 0 {
+					codecLower := strings.ToLower(info.AudioCodec)
+					if codecLower == "aac" || codecLower == "mp3" {
+						srcKbps := int(math.Ceil(*info.AudioBitrate / 1000.0))
+						if srcKbps >= 64 && srcKbps < effectiveAudioRate {
+							effectiveAudioRate = srcKbps
+						}
+					}
+				}
+				args = append(args, "-c:a", "aac", "-b:a", fmt.Sprintf("%dk", effectiveAudioRate))
 			}
 		}
 		if opts.PreserveSubtitles && format == "mkv" {
@@ -973,7 +997,7 @@ func AnalyzeSlimming(ctx context.Context, input string, info VideoInfo, profile 
 							"-map", "0:v:0", "-an", "-vf", sampleFilters,
 						)
 						if tryHW && hwEncoder != "" {
-							args = append(args, gpuEncodeArgs(gpu.Backend, hwEncoder, "fast", crf, nil)...)
+							args = append(args, gpuEncodeArgs(gpu.Backend, hwEncoder, "fast", crf, nil, nil)...)
 						} else {
 							args = append(args, "-c:v", encoder, "-preset", "medium", "-crf", strconv.Itoa(crf))
 						}

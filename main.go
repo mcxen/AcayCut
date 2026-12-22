@@ -26,6 +26,16 @@ func main() {
 					{Role: mygo.RoleAbout},
 					updater.MenuItem(),
 					mygo.Separator(),
+					{
+						Label:       "设置…",
+						Accelerator: "CmdOrCtrl+,",
+						Click: func(*mygo.MenuItem, *mygo.Window) {
+							if state != nil {
+								state.OpenSettingsWindow()
+							}
+						},
+					},
+					mygo.Separator(),
 					{Role: mygo.RoleHide},
 					{Role: mygo.RoleHideOthers},
 					{Role: mygo.RoleUnhide},

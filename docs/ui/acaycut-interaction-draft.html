@@ -1,0 +1,586 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AcayCut · 交互草案</title>
+  <style>
+    :root {
+      --background: #f4f6f8;
+      --foreground: #17202b;
+      --muted: #6e7a87;
+      --card: #ffffff;
+      --popover: #ffffff;
+      --secondary: #edf1f5;
+      --border: #dfe4ea;
+      --ring: #0a84ff;
+      --primary: #0a84ff;
+      --primary-foreground: #ffffff;
+      --accent: #eaf4ff;
+      --accent-foreground: #086ed6;
+      --destructive: #d9485f;
+      --destructive-surface: #fff0f2;
+      --warning: #b7791f;
+      --success: #138a61;
+      --info: #4871d8;
+      --code-background: #eef2f7;
+      --radius: 14px;
+      --font-sans: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --font-mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+      --shadow: 0 12px 32px rgba(25, 45, 70, .08);
+      --shadow-sm: 0 4px 14px rgba(25, 45, 70, .08);
+    }
+
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-width: 1120px; color: var(--foreground); font-family: var(--font-sans); }
+    body { background: var(--background); }
+    button, input { font: inherit; }
+    button { border: 0; cursor: pointer; color: inherit; }
+    button:focus-visible, input:focus-visible { outline: 3px solid rgba(10,132,255,.25); outline-offset: 2px; }
+    .shell { max-width: 1480px; margin: 0 auto; padding: 18px 22px 26px; }
+    .topbar {
+      display: grid; grid-template-columns: minmax(220px, 1fr) auto minmax(220px, 1fr);
+      align-items: center; gap: 18px; min-height: 54px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .brand-mark {
+      width: 30px; height: 30px; display: grid; place-items: center; border-radius: 9px;
+      color: #fff; background: linear-gradient(145deg, #158dff, #5b5ce2);
+      box-shadow: 0 6px 14px rgba(10,132,255,.24);
+    }
+    .brand-mark svg { width: 17px; height: 17px; }
+    .brand-copy { display: grid; gap: 2px; min-width: 0; }
+    .brand-title { font-size: 15px; font-weight: 750; letter-spacing: -.02em; }
+    .brand-file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
+    .tabset {
+      display: flex; gap: 3px; padding: 4px; border: 1px solid var(--border); border-radius: 999px;
+      background: #e9edf2; box-shadow: inset 0 1px 0 rgba(255,255,255,.68);
+    }
+    .tab {
+      display: inline-flex; align-items: center; gap: 7px; min-height: 34px; padding: 0 14px;
+      border-radius: 999px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 650;
+      transition: background .16s ease, color .16s ease, box-shadow .16s ease, transform .16s ease;
+    }
+    .tab:hover { color: var(--foreground); background: rgba(255,255,255,.55); }
+    .tab:active { transform: scale(.97); }
+    .tab[aria-selected="true"] { color: var(--foreground); background: var(--card); box-shadow: 0 2px 7px rgba(34,54,78,.12); }
+    .tab svg { width: 14px; height: 14px; }
+    .top-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
+    .button {
+      display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 34px; padding: 0 13px;
+      border: 1px solid var(--border); border-radius: 999px; background: var(--card); color: var(--foreground);
+      font-size: 12px; font-weight: 650; box-shadow: 0 1px 1px rgba(25,45,70,.03);
+      transition: background .16s ease, border-color .16s ease, color .16s ease, transform .16s ease, box-shadow .16s ease;
+    }
+    .button:hover { border-color: #c3ced9; background: #fbfcfd; box-shadow: var(--shadow-sm); }
+    .button:active { transform: scale(.97); }
+    .button svg { width: 15px; height: 15px; }
+    .button.primary { border-color: var(--primary); color: #fff; background: var(--primary); box-shadow: 0 6px 14px rgba(10,132,255,.22); }
+    .button.primary:hover { background: #0878eb; border-color: #0878eb; }
+    .button.subtle { color: var(--muted); background: transparent; border-color: transparent; box-shadow: none; }
+    .button.danger:hover { color: var(--destructive); background: var(--destructive-surface); border-color: #f2b8c0; }
+
+    .workflow {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; margin-top: 15px; padding: 7px;
+      border: 1px solid var(--border); border-radius: 16px; background: var(--card); box-shadow: var(--shadow-sm);
+    }
+    .workflow-step {
+      position: relative; display: flex; align-items: center; gap: 10px; min-height: 50px; padding: 7px 15px;
+      border-radius: 11px; text-align: left; background: transparent; transition: background .16s ease;
+    }
+    .workflow-step:hover { background: #f5f8fb; }
+    .workflow-step.active { background: var(--accent); }
+    .workflow-step:not(:last-child)::after {
+      content: ""; position: absolute; right: 0; top: 13px; bottom: 13px; width: 1px; background: var(--border);
+    }
+    .step-index {
+      width: 26px; height: 26px; display: grid; place-items: center; flex: none; border-radius: 50%;
+      color: var(--muted); background: var(--secondary); font-size: 11px; font-weight: 800;
+    }
+    .workflow-step.done .step-index { color: #fff; background: var(--success); }
+    .workflow-step.active .step-index { color: #fff; background: var(--primary); box-shadow: 0 0 0 4px rgba(10,132,255,.13); }
+    .step-copy { display: grid; gap: 2px; min-width: 0; }
+    .step-name { font-size: 12px; font-weight: 750; }
+    .step-state { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .workflow-step.active .step-state { color: var(--accent-foreground); }
+
+    .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 15px; margin-top: 15px; }
+    .main-column { display: grid; gap: 13px; min-width: 0; }
+    .card { border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); box-shadow: var(--shadow-sm); }
+    .preview-card { padding: 13px; }
+    .preview-stage {
+      position: relative; min-height: 405px; overflow: hidden; border-radius: 12px;
+      background:
+        radial-gradient(circle at 72% 20%, rgba(255,255,255,.42) 0 3%, transparent 4%),
+        linear-gradient(180deg, #81b8e9 0%, #a9cfed 44%, #e6c78e 45%, #5d7b52 47%, #213f2d 100%);
+      box-shadow: inset 0 0 0 1px rgba(255,255,255,.08);
+    }
+    .preview-stage::before {
+      content: ""; position: absolute; inset: 0;
+      background: linear-gradient(115deg, transparent 0 42%, rgba(255,255,255,.12) 43% 45%, transparent 46%),
+                  linear-gradient(70deg, transparent 0 62%, rgba(17,43,32,.22) 63% 75%, transparent 76%);
+      opacity: .7;
+    }
+    .preview-topline, .preview-bottomline { position: absolute; z-index: 1; left: 14px; right: 14px; display: flex; justify-content: space-between; align-items: center; }
+    .preview-topline { top: 14px; }
+    .preview-bottomline { bottom: 14px; }
+    .pill-dark { padding: 6px 9px; border-radius: 999px; color: #fff; background: rgba(11,16,22,.76); font-size: 11px; font-weight: 700; backdrop-filter: blur(8px); }
+    .source-tag { color: rgba(255,255,255,.82); font-size: 11px; }
+    .preview-caption { color: rgba(255,255,255,.76); font-size: 11px; }
+    .crop-overlay { display: none; position: absolute; z-index: 2; left: 25%; top: 14%; width: 49%; height: 72%; border: 2px solid rgba(255,255,255,.96); box-shadow: 0 0 0 999px rgba(7,13,20,.34); }
+    .crop-overlay::before, .crop-overlay::after { content: ""; position: absolute; inset: 33.333% 0; border-top: 1px solid rgba(255,255,255,.44); border-bottom: 1px solid rgba(255,255,255,.44); }
+    .crop-overlay::after { inset: 0 33.333%; border-top: 0; border-bottom: 0; border-left: 1px solid rgba(255,255,255,.44); border-right: 1px solid rgba(255,255,255,.44); }
+    .crop-handle { position: absolute; width: 9px; height: 9px; border-radius: 3px; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.22); }
+    .crop-handle.tl { left: -5px; top: -5px; } .crop-handle.tr { right: -5px; top: -5px; } .crop-handle.bl { left: -5px; bottom: -5px; } .crop-handle.br { right: -5px; bottom: -5px; }
+    .mode-crop .crop-overlay { display: block; }
+    .mode-crop .preview-caption { color: #fff; }
+    .preview-controls { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; padding: 11px 3px 2px; }
+    .timecode { display: flex; align-items: baseline; gap: 6px; font-family: var(--font-mono); font-size: 13px; font-weight: 750; }
+    .timecode span { color: var(--muted); font-size: 11px; font-weight: 500; }
+    .transport { display: flex; align-items: center; gap: 4px; }
+    .icon-button { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; background: transparent; color: var(--muted); }
+    .icon-button:hover { color: var(--foreground); background: var(--secondary); }
+    .icon-button:active { transform: scale(.94); }
+    .icon-button svg { width: 15px; height: 15px; }
+    .play-button { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 50%; color: #fff; background: var(--primary); box-shadow: 0 7px 16px rgba(10,132,255,.25); transition: transform .16s ease, background .16s ease; }
+    .play-button:hover { background: #0878eb; } .play-button:active { transform: scale(.94); }
+    .play-button svg { width: 18px; height: 18px; }
+    .transport-right { display: flex; justify-content: flex-end; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; }
+    .select-like { display: inline-flex; align-items: center; gap: 5px; padding: 7px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--card); font-size: 11px; }
+
+    .timeline-card { padding: 13px 13px 11px; }
+    .section-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
+    .section-title { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 760; }
+    .section-title small { color: var(--muted); font-size: 11px; font-weight: 500; }
+    .section-actions { display: flex; align-items: center; gap: 5px; }
+    .mini-button { height: 28px; display: inline-flex; align-items: center; gap: 5px; padding: 0 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--muted); font-size: 11px; font-weight: 650; }
+    .mini-button:hover { color: var(--foreground); border-color: #bac8d6; background: #fafcfe; }
+    .mini-button svg { width: 13px; height: 13px; }
+    .timeline {
+      --playhead: 38%;
+      position: relative; height: 148px; overflow: hidden; border: 1px solid var(--border); border-radius: 11px;
+      background: linear-gradient(180deg, #f5f7fa 0 29px, #ebeff4 29px 30px, #f8fafc 30px 100%);
+      cursor: crosshair; user-select: none;
+    }
+    .ruler { position: absolute; top: 0; left: 0; right: 0; height: 30px; display: flex; justify-content: space-around; align-items: end; padding-bottom: 6px; color: var(--muted); font: 10px var(--font-mono); }
+    .ruler::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 7px; background: repeating-linear-gradient(90deg, transparent 0 39px, rgba(112,126,144,.26) 39px 40px); }
+    .track-area { position: absolute; left: 12px; right: 12px; top: 40px; bottom: 12px; }
+    .filmstrip { position: absolute; left: 0; right: 0; top: 0; height: 37px; display: grid; grid-template-columns: repeat(12, 1fr); gap: 3px; overflow: hidden; border-radius: 7px; opacity: .82; }
+    .filmstrip span { background: linear-gradient(180deg, #94c3e9 0 44%, #dcc58e 45% 48%, #4c704a 49% 100%); }
+    .filmstrip span:nth-child(3n) { filter: hue-rotate(12deg) brightness(.94); } .filmstrip span:nth-child(4n) { filter: brightness(1.08); }
+    .segment-lane { position: absolute; left: 0; right: 0; top: 45px; height: 44px; display: flex; gap: 4px; }
+    .segment {
+      position: relative; min-width: 10%; padding: 7px 10px; overflow: visible; border: 1px solid rgba(72,113,216,.25);
+      border-radius: 8px; background: linear-gradient(180deg, rgba(182,205,255,.86), rgba(113,172,204,.86));
+      color: #17314e; font-size: 11px; font-weight: 750; text-align: left; cursor: pointer;
+      transition: filter .15s ease, box-shadow .15s ease, transform .15s ease;
+    }
+    .segment:hover { filter: brightness(1.04); transform: translateY(-1px); }
+    .segment.active { border: 2px solid var(--primary); box-shadow: 0 0 0 3px rgba(10,132,255,.13); }
+    .segment.s2 { width: 29%; } .segment.s3 { width: 25%; } .segment.s4 { width: 34%; }
+    .segment-label { display: flex; justify-content: space-between; gap: 8px; }
+    .segment-duration { color: rgba(23,49,78,.65); font-size: 10px; font-weight: 600; }
+    .handle { position: absolute; top: -4px; bottom: -4px; width: 8px; border-radius: 999px; background: var(--primary); box-shadow: 0 0 0 2px rgba(255,255,255,.82); cursor: ew-resize; }
+    .handle.left { left: -5px; } .handle.right { right: -5px; }
+    .playhead { position: absolute; z-index: 5; top: -3px; bottom: -3px; left: var(--playhead); width: 2px; border-radius: 2px; background: #ee4051; pointer-events: none; }
+    .playhead::before { content: ""; position: absolute; top: -5px; left: -5px; width: 12px; height: 12px; border-radius: 50%; background: #ee4051; box-shadow: 0 0 0 3px rgba(238,64,81,.17); }
+    .timeline-hint { display: flex; justify-content: space-between; gap: 10px; margin-top: 9px; color: var(--muted); font-size: 11px; }
+    .timeline-hint strong { color: var(--foreground); font-weight: 700; }
+    .scrub-input { position: absolute; inset: 0; opacity: 0; cursor: crosshair; }
+
+    .inspector { display: grid; align-content: start; gap: 12px; min-width: 0; }
+    .panel { padding: 15px; }
+    .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 13px; }
+    .panel-title { font-size: 14px; font-weight: 780; letter-spacing: -.01em; }
+    .panel-badge { padding: 4px 7px; border-radius: 6px; color: var(--accent-foreground); background: var(--accent); font-size: 10px; font-weight: 750; }
+    .panel-copy { color: var(--muted); font-size: 11px; line-height: 1.55; }
+    .clip-list { display: grid; gap: 5px; }
+    .clip {
+      display: grid; grid-template-columns: 6px 1fr auto; align-items: center; gap: 10px; min-height: 54px; padding: 6px 8px;
+      border-radius: 9px; background: #f8fafc; cursor: pointer; text-align: left; transition: background .15s ease, box-shadow .15s ease;
+    }
+    .clip:hover { background: #f1f6fc; } .clip.active { background: var(--accent); box-shadow: inset 0 0 0 1px rgba(10,132,255,.18); }
+    .clip-bar { width: 4px; height: 28px; border-radius: 99px; background: #cbd3dc; }
+    .clip.active .clip-bar { background: var(--primary); }
+    .clip-main { display: grid; gap: 3px; min-width: 0; }
+    .clip-name { font-size: 12px; font-weight: 730; } .clip-meta { color: var(--muted); font: 10px var(--font-mono); }
+    .clip-length { color: var(--muted); font-size: 10px; white-space: nowrap; }
+    .setting-list { display: grid; overflow: hidden; border: 1px solid var(--border); border-radius: 10px; }
+    .setting-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 42px; padding: 0 11px; border-bottom: 1px solid var(--border); font-size: 12px; }
+    .setting-row:last-child { border-bottom: 0; } .setting-row span:last-child { color: var(--muted); font-size: 11px; }
+    .setting-row strong { color: var(--primary); font-size: 11px; }
+    .option-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .option { min-height: 29px; padding: 0 9px; border: 1px solid var(--border); border-radius: 8px; background: #f8fafc; color: var(--muted); font-size: 11px; font-weight: 650; }
+    .option:hover { border-color: #a9bfd7; color: var(--foreground); } .option.selected { border-color: var(--primary); color: var(--accent-foreground); background: var(--accent); }
+    .progress-card { display: grid; grid-template-columns: 64px 1fr; align-items: center; gap: 12px; padding: 13px; }
+    .ring { --value: 62%; position: relative; width: 58px; height: 58px; display: grid; place-items: center; border-radius: 50%; background: conic-gradient(var(--primary) var(--value), #e8edf3 0); }
+    .ring::after { content: ""; position: absolute; inset: 6px; border-radius: 50%; background: var(--card); }
+    .ring-value { position: relative; z-index: 1; font: 750 13px var(--font-mono); }
+    .progress-copy { display: grid; gap: 4px; min-width: 0; } .progress-title { font-size: 12px; font-weight: 750; } .progress-detail { overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+    .export-dock {
+      display: grid; grid-template-columns: auto minmax(190px, 1fr) auto auto; align-items: center; gap: 13px; margin-top: 15px;
+      min-height: 71px; padding: 10px 13px; border: 1px solid #bfdafa; border-radius: 16px; background: linear-gradient(105deg, #f8fbff, #eef7ff);
+      box-shadow: 0 9px 24px rgba(10,132,255,.09);
+    }
+    .dock-ring { --value: 0%; width: 46px; height: 46px; }
+    .dock-ring::after { inset: 5px; background: #f5faff; }
+    .dock-copy { display: grid; gap: 3px; min-width: 0; } .dock-title { font-size: 12px; font-weight: 780; } .dock-subtitle { color: var(--muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .dock-stages { display: flex; align-items: center; gap: 5px; }
+    .dock-stage { display: flex; align-items: center; gap: 5px; padding: 5px 7px; border-radius: 7px; background: rgba(255,255,255,.72); color: var(--muted); font-size: 10px; font-weight: 650; }
+    .dock-stage.active { color: var(--accent-foreground); background: rgba(255,255,255,.95); } .dock-stage.done { color: var(--success); }
+    .dock-stage i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .mode-only { display: none; } .mode-edit .mode-edit, .mode-crop .mode-crop, .mode-compress .mode-compress, .mode-slim .mode-slim { display: block; }
+    .crop-panel, .compress-panel, .slim-panel { display: none; }
+    .mode-crop .crop-panel, .mode-compress .compress-panel, .mode-slim .slim-panel { display: block; }
+    .compress-panel .setting-list, .slim-panel .setting-list { margin-top: 11px; }
+    .estimate { display: flex; justify-content: space-between; align-items: baseline; margin-top: 13px; padding-top: 12px; border-top: 1px solid var(--border); }
+    .estimate strong { color: var(--foreground); font-size: 19px; letter-spacing: -.03em; } .estimate span { color: var(--success); font-size: 11px; font-weight: 700; }
+    .zoom-control { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 10px; }
+    input[type="range"] { width: 90px; accent-color: var(--primary); }
+    .notes { margin-top: 13px; color: var(--muted); font-size: 11px; line-height: 1.65; }
+    .notes strong { color: var(--foreground); }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: .01ms !important; animation-duration: .01ms !important; } }
+  </style>
+</head>
+<body>
+  <main class="shell" id="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8 8h.01M12 8h.01M16 8h.01M8 12h.01M12 12h.01M16 12h.01M8 16h.01M12 16h.01M16 16h.01"/></svg>
+        </div>
+        <div class="brand-copy">
+          <div class="brand-title">AcayCut <span style="font-weight:500;color:var(--muted)">交互草案</span></div>
+          <div class="brand-file">旅行vlog_成都.mp4 · 3840×2160 · 03:42.000</div>
+        </div>
+      </div>
+
+      <nav class="tabset" role="tablist" aria-label="视频工作模块">
+        <button class="tab" role="tab" data-mode="edit" aria-selected="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 4 14 14M5 20l4-4M4 7V4h3M20 17v3h-3"/></svg>剪辑
+        </button>
+        <button class="tab" role="tab" data-mode="crop" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v12a3 3 0 0 0 3 3h12M3 6h12a3 3 0 0 1 3 3v12"/></svg>画面裁剪
+        </button>
+        <button class="tab" role="tab" data-mode="compress" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h16M4 12h16M4 16h16"/><path d="M7 4v16M17 4v16"/></svg>压缩
+        </button>
+        <button class="tab" role="tab" data-mode="slim" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 2.7 5.5L21 9.4l-4.5 4.3 1.1 6.1-5.6-2.9-5.6 2.9 1.1-6.1L3 9.4l6.3-.9L12 3Z"/></svg>智能瘦身
+        </button>
+      </nav>
+
+      <div class="top-actions">
+        <button class="button" id="themeButton" aria-label="切换主题">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.65 17.65l1.42 1.42M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.65 6.35l1.42-1.42"/></svg>
+          主题
+        </button>
+        <button class="button primary" id="openButton">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h5l2 2H18.5A1.5 1.5 0 0 1 20 7.5v11a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-13Z"/></svg>
+          打开视频
+        </button>
+      </div>
+    </header>
+
+    <section class="workflow" aria-label="视频处理流程">
+      <button class="workflow-step done" data-mode="edit">
+        <span class="step-index">✓</span><span class="step-copy"><span class="step-name">剪辑</span><span class="step-state">3 个片段 · 已选中片段 2</span></span>
+      </button>
+      <button class="workflow-step active" data-mode="crop">
+        <span class="step-index">2</span><span class="step-copy"><span class="step-name">画面处理</span><span class="step-state">可选 · 当前未应用</span></span>
+      </button>
+      <button class="workflow-step" data-mode="compress">
+        <span class="step-index">3</span><span class="step-copy"><span class="step-name">输出压缩</span><span class="step-state">预计 186 MB · H.264</span></span>
+      </button>
+      <button class="workflow-step" data-mode="slim">
+        <span class="step-index">4</span><span class="step-copy"><span class="step-name">智能瘦身</span><span class="step-state">分析后给出建议</span></span>
+      </button>
+    </section>
+
+    <section class="workspace">
+      <div class="main-column">
+        <section class="card preview-card">
+          <div class="preview-stage" id="previewStage">
+            <div class="preview-topline">
+              <span class="pill-dark" id="previewBadge">片段 2 · 01:11.000 — 01:44.300</span>
+              <span class="source-tag">源视频预览 · 画面实际尺寸保持</span>
+            </div>
+            <div class="crop-overlay" aria-label="裁剪选择区">
+              <span class="crop-handle tl"></span><span class="crop-handle tr"></span><span class="crop-handle bl"></span><span class="crop-handle br"></span>
+            </div>
+            <div class="preview-bottomline">
+              <span class="preview-caption" id="previewHint">播放、拖动视频条或点击片段可快速定位</span>
+              <span class="preview-caption">输出时才应用裁剪 / 旋转 / 速度</span>
+            </div>
+          </div>
+          <div class="preview-controls">
+            <div class="timecode"><b id="currentTime">01:24.360</b><span>/ 03:42.000</span></div>
+            <div class="transport">
+              <button class="icon-button" id="prevButton" aria-label="上一个片段"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m15 6-6 6 6 6"/><path d="M5 6v12"/></svg></button>
+              <button class="play-button" id="playButton" aria-label="播放"><svg id="playIcon" viewBox="0 0 24 24" fill="currentColor"><path d="m8 5 11 7-11 7V5Z"/></svg></button>
+              <button class="icon-button" id="nextButton" aria-label="下一个片段"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/><path d="M19 6v12"/></svg></button>
+            </div>
+            <div class="transport-right">
+              <span class="select-like">精度 1 帧 <span>⌄</span></span>
+              <button class="icon-button" aria-label="循环播放"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><path d="m7 22-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/></svg></button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card timeline-card">
+          <div class="section-head">
+            <div class="section-title">视频条 <small>拖动播放头，点击片段选中，边缘可调整起止点</small></div>
+            <div class="section-actions">
+              <button class="mini-button" id="addSegment"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>新增片段</button>
+              <button class="mini-button" id="splitSegment"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 4v16M18 4v16M4 8h16M4 16h16"/></svg>在此分割</button>
+              <div class="zoom-control"><span>缩放</span><input id="zoomRange" type="range" min="1" max="10" value="3" aria-label="时间轴缩放"></div>
+            </div>
+          </div>
+          <div class="timeline" id="timeline" style="--playhead:38%">
+            <div class="ruler"><span>00:00</span><span>00:30</span><span>01:00</span><span>01:30</span><span>02:00</span><span>02:30</span><span>03:00</span><span>03:30</span></div>
+            <div class="track-area">
+              <div class="filmstrip" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+              <div class="segment-lane">
+                <button class="segment s2 active" data-segment="1"><span class="segment-label"><span>片段 1</span><span class="segment-duration">35.5s</span></span><span class="handle left" data-handle="left"></span><span class="handle right" data-handle="right"></span></button>
+                <button class="segment s3" data-segment="2"><span class="segment-label"><span>片段 2</span><span class="segment-duration">22.2s · 1.5×</span></span><span class="handle left" data-handle="left"></span><span class="handle right" data-handle="right"></span></button>
+                <button class="segment s4" data-segment="3"><span class="segment-label"><span>片段 3</span><span class="segment-duration">48.9s</span></span><span class="handle left" data-handle="left"></span><span class="handle right" data-handle="right"></span></button>
+              </div>
+              <div class="playhead" id="playhead"></div>
+              <input class="scrub-input" id="scrubInput" type="range" min="0" max="222" step=".1" value="84.36" aria-label="视频播放位置">
+            </div>
+          </div>
+          <div class="timeline-hint"><span><strong id="selectedSegmentLabel">片段 1</strong> · 01:11.000 — 01:44.300</span><span>Space 播放 · ←/→ 逐帧 · Shift 拖动加速</span></div>
+        </section>
+
+        <section class="export-dock" aria-label="导出状态">
+          <div class="ring dock-ring" id="dockRing" style="--value:0%"><span class="ring-value" id="dockRingValue">0%</span></div>
+          <div class="dock-copy"><span class="dock-title" id="dockTitle">准备导出 · 选择一个输出模块</span><span class="dock-subtitle" id="dockSubtitle">导出不会覆盖源视频，将生成新的文件</span></div>
+          <div class="dock-stages"><span class="dock-stage done"><i></i>剪辑</span><span class="dock-stage active" id="dockActive"><i></i>预览</span><span class="dock-stage"><i></i>导出</span></div>
+          <button class="button primary" id="exportButton">导出预览</button>
+          <button class="button danger" id="cancelButton" style="display:none">取消</button>
+        </section>
+      </div>
+
+      <aside class="inspector">
+        <section class="card panel edit-panel">
+          <div class="panel-head"><span class="panel-title">片段</span><span class="panel-badge">编辑中</span></div>
+          <div class="clip-list">
+            <button class="clip" data-segment="1"><span class="clip-bar"></span><span class="clip-main"><span class="clip-name">片段 1</span><span class="clip-meta">00:17.800 — 00:53.300</span></span><span class="clip-length">35.5s</span></button>
+            <button class="clip active" data-segment="2"><span class="clip-bar"></span><span class="clip-main"><span class="clip-name">片段 2</span><span class="clip-meta">01:11.000 — 01:44.300</span></span><span class="clip-length">22.2s</span></button>
+            <button class="clip" data-segment="3"><span class="clip-bar"></span><span class="clip-main"><span class="clip-name">片段 3</span><span class="clip-meta">02:17.600 — 03:06.500</span></span><span class="clip-length">48.9s</span></button>
+          </div>
+        </section>
+        <section class="card panel edit-panel">
+          <div class="panel-head"><span class="panel-title">片段 2 · 设置</span><button class="mini-button">重置</button></div>
+          <div class="setting-list">
+            <div class="setting-row"><span>速度</span><span>1.5×⌄</span></div>
+            <div class="setting-row"><span>淡入 / 淡出</span><span>0.5s · 1s⌄</span></div>
+            <div class="setting-row"><span>裁剪</span><span>1080×1920 ›</span></div>
+            <div class="setting-row"><span>旋转方向</span><span>顺时针 90°⌄</span></div>
+          </div>
+        </section>
+
+        <section class="card panel crop-panel">
+          <div class="panel-head"><span class="panel-title">画面裁剪</span><span class="panel-badge">直接拖动</span></div>
+          <div class="panel-copy">在视频画面中拖动选区。边角用于调整大小，按住 Shift 保持比例。</div>
+          <div class="option-row"><button class="option selected">自由选区</button><button class="option">原画面比例</button><button class="option">16:9</button><button class="option">4:3</button><button class="option">1:1</button><button class="option">9:16</button></div>
+          <div class="setting-list" style="margin-top:12px"><div class="setting-row"><span>输出画面</span><strong>1080 × 1920</strong></div><div class="setting-row"><span>当前选区</span><span>保持源像素关系</span></div></div>
+        </section>
+
+        <section class="card panel compress-panel">
+          <div class="panel-head"><span class="panel-title">输出压缩</span><span class="panel-badge">可预估</span></div>
+          <div class="panel-copy">用可见估算替代盲选参数。调整质量后，预计体积和画质提示同步更新。</div>
+          <div class="setting-list"><div class="setting-row"><span>编码</span><span>H.264⌄</span></div><div class="setting-row"><span>画质</span><span>均衡⌄</span></div><div class="setting-row"><span>尺寸</span><span>保持原尺寸⌄</span></div><div class="setting-row"><span>音频</span><span>128 kbps⌄</span></div></div>
+          <div class="estimate"><strong>186 MB</strong><span>预计节省 42%</span></div>
+        </section>
+
+        <section class="card panel slim-panel">
+          <div class="panel-head"><span class="panel-title">智能瘦身</span><span class="panel-badge">建议模式</span></div>
+          <div class="panel-copy">先分析画面样本，再显示可解释的压缩建议。用户可以在导出前修改编码和体积目标。</div>
+          <div class="progress-card" style="margin-top:12px;background:#f8fafc;border-radius:10px"><div class="ring" style="--value:72%"><span class="ring-value">72%</span></div><div class="progress-copy"><span class="progress-title">样本分析完成</span><span class="progress-detail">平均 SSIM 0.967 · 建议 CRF 25</span></div></div>
+          <div class="setting-list"><div class="setting-row"><span>目标</span><span>均衡⌄</span></div><div class="setting-row"><span>预计输出</span><strong>154 MB</strong></div></div>
+        </section>
+
+        <section class="card panel">
+          <div class="panel-head"><span class="panel-title">交互说明</span></div>
+          <div class="notes"><strong>这版草案的关键变化</strong><br>1. 顶部 Tab 变成四阶段流程，用户能看到当前步骤和下一步。<br>2. 视频条始终保留，Tab 切换只改变右侧工具和预览状态。<br>3. 进度不再只出现在底部细线，改为环形状态 + 阶段状态。<br>4. 拖动、点击、缩放和取消都在同一视觉区域内完成。</div>
+        </section>
+      </aside>
+    </section>
+  </main>
+
+  <script>
+    const app = document.getElementById('app');
+    const timeline = document.getElementById('timeline');
+    const scrubInput = document.getElementById('scrubInput');
+    const playButton = document.getElementById('playButton');
+    const playIcon = document.getElementById('playIcon');
+    const currentTime = document.getElementById('currentTime');
+    const dockRing = document.getElementById('dockRing');
+    const dockRingValue = document.getElementById('dockRingValue');
+    const dockTitle = document.getElementById('dockTitle');
+    const dockSubtitle = document.getElementById('dockSubtitle');
+    const exportButton = document.getElementById('exportButton');
+    const cancelButton = document.getElementById('cancelButton');
+    const selectedSegmentLabel = document.getElementById('selectedSegmentLabel');
+    const previewBadge = document.getElementById('previewBadge');
+    const previewHint = document.getElementById('previewHint');
+    let mode = 'edit';
+    let timer = null;
+    let exportTimer = null;
+    let isPlaying = false;
+    let exportProgress = 0;
+
+    const iconPlay = '<path d="m8 5 11 7-11 7V5Z"/>';
+    const iconPause = '<path d="M8 5v14M16 5v14"/>';
+
+    function formatTime(value) {
+      const minutes = Math.floor(value / 60);
+      const seconds = (value % 60).toFixed(3).padStart(6, '0');
+      return `${String(minutes).padStart(2, '0')}:${seconds}`;
+    }
+
+    function setMode(nextMode) {
+      mode = nextMode;
+      app.className = `shell mode-${mode}`;
+      document.querySelectorAll('.tab').forEach(tab => tab.setAttribute('aria-selected', tab.dataset.mode === mode));
+      document.querySelectorAll('.workflow-step').forEach(step => step.classList.toggle('active', step.dataset.mode === mode));
+      const labels = {
+        edit: ['片段 2 · 01:11.000 — 01:44.300', '播放、拖动视频条或点击片段可快速定位'],
+        crop: ['裁剪预览 · 片段 2', '拖动选区或点击比例预设，输出时应用'],
+        compress: ['压缩预览 · 预计输出 186 MB', '调整输出参数后，预估体积会同步更新'],
+        slim: ['智能瘦身 · 样本分析结果', '先查看分析建议，再决定是否导出']
+      };
+      previewBadge.textContent = labels[mode][0];
+      previewHint.textContent = labels[mode][1];
+      document.getElementById('dockActive').innerHTML = `<i></i>${mode === 'edit' ? '预览' : mode === 'crop' ? '裁剪' : mode === 'compress' ? '压缩' : '瘦身'}`;
+      updateDockCopy();
+    }
+
+    function updateDockCopy() {
+      if (exportProgress > 0 && exportProgress < 100) {
+        dockTitle.textContent = `正在导出 · ${exportProgress}%`;
+        dockSubtitle.textContent = '视频仍可预览，取消不会影响源视频和已经保存的文件';
+      } else if (exportProgress >= 100) {
+        dockTitle.textContent = '导出完成 · 新文件已保存';
+        dockSubtitle.textContent = '可以定位文件，或者继续调整当前视频';
+      } else {
+        dockTitle.textContent = mode === 'edit' ? '准备导出 · 选择一个输出模块' : `${mode === 'crop' ? '裁剪' : mode === 'compress' ? '压缩' : '瘦身'}已准备 · 可预览输出`;
+        dockSubtitle.textContent = '导出不会覆盖源视频，将生成新的文件';
+      }
+    }
+
+    function setPlayhead(value) {
+      const clamped = Math.max(0, Math.min(222, Number(value)));
+      scrubInput.value = clamped;
+      timeline.style.setProperty('--playhead', `${clamped / 222 * 100}%`);
+      currentTime.textContent = formatTime(clamped);
+    }
+
+    function togglePlay() {
+      isPlaying = !isPlaying;
+      playIcon.innerHTML = isPlaying ? iconPause : iconPlay;
+      if (isPlaying) {
+        clearInterval(timer);
+        timer = setInterval(() => {
+          const next = Number(scrubInput.value) + .25;
+          setPlayhead(next > 222 ? 0 : next);
+        }, 100);
+      } else {
+        clearInterval(timer);
+      }
+    }
+
+    function selectSegment(id) {
+      document.querySelectorAll('.segment, .clip').forEach(item => item.classList.toggle('active', item.dataset.segment === id));
+      const data = {
+        '1': ['片段 1', '片段 1 · 00:17.800 — 00:53.300'],
+        '2': ['片段 2', '片段 2 · 01:11.000 — 01:44.300'],
+        '3': ['片段 3', '片段 3 · 02:17.600 — 03:06.500']
+      }[id];
+      selectedSegmentLabel.textContent = data[0];
+      previewBadge.textContent = data[1];
+    }
+
+    function beginExport() {
+      if (exportTimer) return;
+      exportProgress = 1;
+      exportButton.style.display = 'none';
+      cancelButton.style.display = 'inline-flex';
+      dockRing.classList.add('running');
+      clearInterval(exportTimer);
+      exportTimer = setInterval(() => {
+        exportProgress = Math.min(100, exportProgress + Math.ceil(Math.random() * 5));
+        dockRing.style.setProperty('--value', `${exportProgress}%`);
+        dockRingValue.textContent = `${exportProgress}%`;
+        updateDockCopy();
+        if (exportProgress >= 100) {
+          clearInterval(exportTimer);
+          exportTimer = null;
+          cancelButton.style.display = 'none';
+          exportButton.style.display = 'inline-flex';
+          exportButton.textContent = '定位文件';
+          exportButton.classList.remove('primary');
+          exportButton.classList.add('subtle');
+          document.getElementById('dockActive').classList.remove('active');
+          document.getElementById('dockActive').classList.add('done');
+          document.getElementById('dockActive').innerHTML = '<i></i>完成';
+        }
+      }, 180);
+    }
+
+    function cancelExport() {
+      clearInterval(exportTimer);
+      exportTimer = null;
+      exportProgress = 0;
+      dockRing.style.setProperty('--value', '0%');
+      dockRingValue.textContent = '0%';
+      exportButton.style.display = 'inline-flex';
+      exportButton.textContent = '导出预览';
+      exportButton.classList.add('primary');
+      exportButton.classList.remove('subtle');
+      cancelButton.style.display = 'none';
+      updateDockCopy();
+    }
+
+    document.querySelectorAll('.tab, .workflow-step').forEach(button => button.addEventListener('click', () => setMode(button.dataset.mode)));
+    document.querySelectorAll('.segment, .clip').forEach(button => button.addEventListener('click', event => {
+      event.stopPropagation();
+      selectSegment(button.dataset.segment);
+    }));
+    playButton.addEventListener('click', togglePlay);
+    scrubInput.addEventListener('input', event => setPlayhead(event.target.value));
+    exportButton.addEventListener('click', () => exportProgress >= 100 ? (dockTitle.textContent = '已定位最近导出的文件') : beginExport());
+    cancelButton.addEventListener('click', cancelExport);
+    document.getElementById('zoomRange').addEventListener('input', event => {
+      const value = Number(event.target.value);
+      timeline.style.transform = `scaleX(${1 + (value - 1) * .018})`;
+      timeline.style.transformOrigin = 'center';
+    });
+    document.getElementById('addSegment').addEventListener('click', () => {
+      previewHint.textContent = '已创建新片段草稿，拖动播放头设置范围';
+    });
+    document.getElementById('splitSegment').addEventListener('click', () => {
+      previewHint.textContent = `已在 ${currentTime.textContent} 创建分割点`;
+    });
+    document.getElementById('themeButton').addEventListener('click', () => {
+      const dark = document.body.dataset.theme === 'dark';
+      document.body.dataset.theme = dark ? '' : 'dark';
+      if (!dark) {
+        Object.assign(document.documentElement.style, {
+          '--background':'#11151b','--foreground':'#f3f7fb','--muted':'#9aa8b8','--card':'#1c232c','--popover':'#1c232c','--secondary':'#2a3440','--border':'#354250','--accent':'#19395c','--accent-foreground':'#70b8ff','--code-background':'#202934'
+        });
+        document.getElementById('themeButton').lastChild.textContent = ' 浅色';
+      } else {
+        ['--background','--foreground','--muted','--card','--popover','--secondary','--border','--accent','--accent-foreground','--code-background'].forEach(name => document.documentElement.style.removeProperty(name));
+        document.getElementById('themeButton').lastChild.textContent = ' 主题';
+      }
+    });
+    window.addEventListener('keydown', event => {
+      if (event.code === 'Space' && document.activeElement.tagName !== 'INPUT') { event.preventDefault(); togglePlay(); }
+      if (event.key === 'ArrowLeft') setPlayhead(Number(scrubInput.value) - 1 / 30);
+      if (event.key === 'ArrowRight') setPlayhead(Number(scrubInput.value) + 1 / 30);
+    });
+  </script>
+</body>
+</html>

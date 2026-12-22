@@ -498,6 +498,18 @@ func (a *AppState) renderCompressInspector() {
 				ui.Divider()
 				ui.Text(a.CompEstimate).Style(s.FontSize(12))
 			})
+			ui.Show(func() bool { return a.CompWarning.Get() != "" }, func() {
+				ui.Box().Style(
+					s.Width(s.Fill),
+					s.Padding(8, 10),
+					s.Radius(8),
+					s.Background(s.Palette.Warning.Alpha(0.12)),
+					s.BorderWidth(1),
+					s.BorderColor(s.Palette.Warning.Alpha(0.35)),
+				).Children(func() {
+					ui.Text(a.CompWarning).Style(s.FontSize(11), s.TextColor(s.Palette.Warning))
+				})
+			})
 			ui.Show(func() bool { return a.CompStatus.Get() != "" }, func() {
 				ui.Text(a.CompStatus).Style(styleMutedSmall)
 			})
