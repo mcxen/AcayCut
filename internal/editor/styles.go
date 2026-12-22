@@ -269,11 +269,11 @@ var (
 		s.Gap(8),
 		s.Radius(8),
 		s.Align(s.Center),
+		s.TextColor(s.Palette.Text),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
-		s.Pressed(s.Scale(0.985)),
-		s.Enter(s.Opacity(0), s.Scale(0.97)),
-		s.Exit(s.Opacity(0), s.Scale(0.97)),
+		s.Pressed(s.Background(s.Palette.SurfacePressed), s.Scale(0.985)),
+		s.Checked(s.Background(colorRowActive), s.TextColor(s.Palette.Text)),
 		ui.Animate(trRow),
 	)
 
@@ -305,15 +305,15 @@ var (
 
 	styleQueueRow = s.Of(
 		s.Width(s.Fill),
-		s.Padding(6, 7),
+		s.Padding(8, 8),
 		s.Gap(8),
 		s.Radius(8),
 		s.Align(s.Center),
+		s.TextColor(s.Palette.Text),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 		s.Pressed(s.Background(s.Palette.SurfacePressed), s.Scale(0.985)),
-		s.Enter(s.Opacity(0), s.Scale(0.97)),
-		s.Exit(s.Opacity(0), s.Scale(0.97)),
+		s.Checked(s.Background(colorRowActive), s.TextColor(s.Palette.Text)),
 		ui.Animate(trRow),
 	)
 

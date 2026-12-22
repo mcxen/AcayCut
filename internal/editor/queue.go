@@ -12,8 +12,6 @@ import (
 )
 
 func (a *AppState) renderQueuePanel() {
-	activeAsset := ui.NewSelector(a.ActiveAssetID)
-
 	ui.Column().Style(styleQueuePanel).Children(func() {
 		ui.Column().Style(styleCard, s.Grow(1), s.MinHeight(180), s.Padding(10)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
@@ -51,18 +49,14 @@ func (a *AppState) renderQueuePanel() {
 						})
 					})
 
-					ui.Row().Style(
-						s.Width(s.Fill), s.Gap(8), s.Align(s.Center),
-						s.Padding(4, 6), s.Radius(7),
-						s.When(func() bool { return activeAsset.Is(asset.ID) }, s.Background(colorRowActive)),
-					).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 						ui.Box().Style(
 							s.Width(3), s.Height(32), s.Radius(999),
 							s.Background(s.Palette.Border),
-							s.When(func() bool { return activeAsset.Is(asset.ID) }, s.Background(s.Palette.Accent)),
+							s.When(row.Selected, s.Background(s.Palette.Accent)),
 						)
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-							ui.Text(asset.Name).Tooltip(asset.Path).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true))
+							ui.Text(asset.Name).Tooltip(asset.Path).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.SingleLine(true))
 							ui.Text(func() string {
 								return assetDisplaySubtitle(asset, a.Assets.Get())
 							}).Tooltip(asset.Path).Style(styleMutedSmall, s.SingleLine(true))
@@ -75,10 +69,12 @@ func (a *AppState) renderQueuePanel() {
 						}).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.NoWrap(true), styleTabular)
 					})
 				}).Select(a.QueueSelectedID).
+					SelectionColor(colorRowActive).
+					SelectionTextColor(s.Palette.Text).
 					RowLabel(func(asset VideoAsset) string { return asset.Name }).
 					RowHeight(54).
 					RowStyle(styleQueueRow).
-					Style(s.Grow(1), s.MinHeight(0)).
+					Style(s.Grow(1), s.MinHeight(0), s.Gap(3)).
 					OnChange(func() { a.ActivateAsset(a.QueueSelectedID.Peek()) })
 			})
 

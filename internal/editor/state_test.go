@@ -1,11 +1,14 @@
 package editor
 
 import (
+	"image"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/mcxen/AcayCut/internal/media"
 )
@@ -345,5 +348,172 @@ func TestEvaluateSlimExportOutcome(t *testing.T) {
 	unknownSrc := evaluateSlimExportOutcome(0, 18_000_000, "clip_slim.mp4", false)
 	if unknownSrc.DeleteOutput {
 		t.Errorf("unknown source size should not delete output")
+	}
+}
+
+func newTestListReadabilityAppState() *AppState {
+	info := &media.VideoInfo{
+		Width:     1920,
+		Height:    1080,
+		Duration:  30.0,
+		FrameRate: 30.0,
+		HasAudio:  true,
+	}
+	assets := []VideoAsset{
+		{ID: 1, Name: "clip-alpha.mp4", Status: "已就绪", Info: info},
+		{ID: 2, Name: "clip-beta.mp4", Status: "已就绪", Info: info},
+		{ID: 3, Name: "clip-gamma.mp4", Status: "待读取", Info: info},
+	}
+	segs := []media.ClipSegment{
+		{ID: 1, Name: "片段 1", Start: 0, End: 10, Speed: 1, Volume: 1, Crop: media.FullCrop()},
+		{ID: 2, Name: "片段 2", Start: 10, End: 20, Speed: 1, Volume: 1, Crop: media.FullCrop()},
+		{ID: 3, Name: "片段 3", Start: 20, End: 30, Speed: 1, Volume: 1, Crop: media.FullCrop()},
+	}
+	return &AppState{
+		InputPath:         ui.NewSignal(""),
+		VideoInfo:         ui.NewSignalFunc[*media.VideoInfo](info, nil),
+		StatusText:        ui.NewSignal(""),
+		ExportRunning:     ui.NewSignal(false),
+		Assets:            ui.NewSignalFunc(assets, nil),
+		ActiveAssetID:     ui.NewSignal(1),
+		QueueSelectedID:   ui.NewSignal(1),
+		Tasks:             ui.NewSignalFunc([]TaskItem(nil), nil),
+		SharedCrop:        ui.NewSignal(true),
+		Segments:          ui.NewSignalFunc(segs, nil),
+		SelectedID:        ui.NewSignal(1),
+		InvertSelection:   ui.NewSignal(false),
+		PreviewResultMode: ui.NewSignal(false),
+		IsPlaying:         ui.NewSignal(false),
+		UseNativePlayer:   ui.NewSignal(false),
+		NativePlayer:      ui.NewSignalFunc[*ui.VideoPlayer](nil, nil),
+		Playhead:          ui.NewSignal(0.0),
+		CropAspectIdx:     ui.NewSignal(0),
+		CropVersion:       ui.NewSignal(0),
+		StartThumb:        ui.NewSignalFunc[*ui.Bitmap](nil, nil),
+		EndThumb:          ui.NewSignalFunc[*ui.Bitmap](nil, nil),
+		StartTimeInput:    ui.NewSignal("00:00:00.000"),
+		EndTimeInput:      ui.NewSignal("00:00:10.000"),
+		SpeedInput:        ui.NewSignal("1×"),
+		RotationInput:     ui.NewSignal("保持原方向"),
+		FadeInInput:       ui.NewSignal("0"),
+		FadeOutInput:      ui.NewSignal("0"),
+		MirrorInput:       ui.NewSignal(false),
+		VolumeInput:       ui.NewSignal(1.0),
+		SplitMode:         ui.NewSignal("按段数等分"),
+		SplitValue:        ui.NewSignal("3"),
+		SplitPreview:      ui.NewSignal(""),
+		PendingSplit:      ui.NewSignalFunc([]media.TimeRange(nil), nil),
+	}
+}
+
+func rectLumaRange(img *image.RGBA, r ui.Rect) (minLuma, maxLuma float64) {
+	b := img.Bounds()
+	x0 := max(b.Min.X, int(r.X))
+	y0 := max(b.Min.Y, int(r.Y))
+	x1 := min(b.Max.X, int(r.X+r.W))
+	y1 := min(b.Max.Y, int(r.Y+r.H))
+	minLuma, maxLuma = 255, 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			c := img.RGBAAt(x, y)
+			l := 0.2126*float64(c.R) + 0.7152*float64(c.G) + 0.0722*float64(c.B)
+			if l < minLuma {
+				minLuma = l
+			}
+			if l > maxLuma {
+				maxLuma = l
+			}
+		}
+	}
+	return minLuma, maxLuma
+}
+
+func TestListSelectionTextContrast(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dark bool
+	}{
+		{name: "light", dark: false},
+		{name: "dark", dark: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newTestListReadabilityAppState()
+			tt := ui.NewTesterWith(func() {
+				ui.Row().Style(styleRoot, s.Padding(12), s.Gap(12), s.Align(s.Stretch)).Children(func() {
+					app.renderQueuePanel()
+					app.renderEditInspector()
+				})
+			}, 720, 640, ui.TesterOptions{Dark: tc.dark})
+			defer tt.Close()
+
+			labels := []string{"clip-alpha.mp4", "clip-beta.mp4", "clip-gamma.mp4", "片段 1", "片段 2", "片段 3"}
+			checkReadable := func(stage string) {
+				t.Helper()
+				img := tt.Image()
+				for _, label := range labels {
+					r, ok := tt.Find(label)
+					if !ok {
+						t.Fatalf("%s: could not find %q", stage, label)
+					}
+					minL, maxL := rectLumaRange(img, r)
+					if !tc.dark {
+						// Light theme: background must stay light and title glyphs must stay dark (never white-on-light).
+						if maxL < 200 || minL > 120 {
+							t.Errorf("%s: light theme %q poor contrast (minL=%.1f, maxL=%.1f)", stage, label, minL, maxL)
+						}
+					} else {
+						// Dark theme: background must stay dark and title glyphs must stay bright.
+						if minL > 90 || maxL < 165 {
+							t.Errorf("%s: dark theme %q poor contrast (minL=%.1f, maxL=%.1f)", stage, label, minL, maxL)
+						}
+					}
+				}
+			}
+
+			checkReadable("initial")
+
+			// Switch queue item: verify frame 0, mid-transition, settled, and hovered states.
+			if err := tt.Click("clip-beta.mp4"); err != nil {
+				t.Fatal(err)
+			}
+			checkReadable("queue-click-immediate")
+			tt.Advance(32 * time.Millisecond)
+			checkReadable("queue-click-mid-32ms")
+			tt.Advance(48 * time.Millisecond)
+			checkReadable("queue-click-mid-80ms")
+			tt.Advance(300 * time.Millisecond)
+			checkReadable("queue-click-settled-hovered")
+
+			// Hover an unselected queue row while clip-beta.mp4 stays selected.
+			if err := tt.Hover("clip-alpha.mp4"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(100 * time.Millisecond)
+			checkReadable("queue-hover-unselected")
+
+			// Switch segment item (also blurs queue list): verify frame 0, mid-transition, settled, hovered.
+			if err := tt.Click("片段 2"); err != nil {
+				t.Fatal(err)
+			}
+			checkReadable("segment-click-immediate")
+			tt.Advance(32 * time.Millisecond)
+			checkReadable("segment-click-mid-32ms")
+			tt.Advance(48 * time.Millisecond)
+			checkReadable("segment-click-mid-80ms")
+			tt.Advance(300 * time.Millisecond)
+			checkReadable("segment-click-settled-hovered")
+
+			// Hover unselected segment row and click a third segment.
+			if err := tt.Hover("片段 3"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(100 * time.Millisecond)
+			checkReadable("segment-hover-unselected")
+			if err := tt.Click("片段 3"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(300 * time.Millisecond)
+			checkReadable("segment-click-third-settled")
+		})
 	}
 }

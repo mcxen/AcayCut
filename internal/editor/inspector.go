@@ -143,7 +143,7 @@ func (a *AppState) renderEditInspector() {
 								s.When(row.Selected, s.Background(s.Palette.Accent)),
 							)
 							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-								ui.Text(seg.Name).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true))
+								ui.Text(seg.Name).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.SingleLine(true))
 								ui.Text(fmt.Sprintf("%s – %s", media.FormatShortTime(seg.Start), media.FormatShortTime(seg.End))).
 									Style(styleMutedSmall, s.SingleLine(true), styleTabular)
 							})
@@ -154,9 +154,11 @@ func (a *AppState) renderEditInspector() {
 							ui.Text(durText).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted), s.NoWrap(true), styleTabular)
 						})
 					}).Select(a.SelectedID).
+						SelectionColor(colorRowActive).
+						SelectionTextColor(s.Palette.Text).
 						RowHeight(42).
 						RowStyle(styleSegmentRow).
-						Style(s.Width(s.Fill), s.MaxHeight(184), s.MinHeight(0)).
+						Style(s.Width(s.Fill), s.MaxHeight(184), s.MinHeight(0), s.Gap(3)).
 						OnChange(func() { a.SelectSegment(a.SelectedID.Peek()) })
 				}, func() {
 					ui.Text("打开视频后自动生成片段").Style(styleMutedSmall, s.Padding(6, 0))
