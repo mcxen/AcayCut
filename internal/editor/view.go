@@ -384,7 +384,6 @@ func (a *AppState) renderWorkspace() {
 					a.renderPreviewStage()
 					a.renderTransportBar()
 					ui.Box().
-						Hidden(func() bool { return a.Mode.Get() != ModeEdit }).
 						Style(s.Width(s.Fill)).
 						Children(a.renderTimelineCard)
 				})
@@ -419,36 +418,74 @@ func (a *AppState) renderWorkspace() {
 }
 
 func (a *AppState) renderStaticPreviewPane() {
+	var stageEl ui.Element
+
+	videoPose := ui.Transforms(func() []s.Transform {
+		seg, _, ok := a.SelectedSegmentTracked()
+		if !ok {
+			return nil
+		}
+		var sz ui.Size
+		if stageEl.Valid() {
+			sz = stageEl.Size().Get()
+		}
+		return previewVideoTransforms(sz, 0, a.VideoInfo.Get(), seg.Rotation, seg.Mirror)
+	})
+
 	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Gap(10)).Children(func() {
-		ui.Box().Style(styleStage).Children(func() {
-			ui.Show(func() bool { return a.VideoInfo.Get() == nil }, func() {
-				ui.Column().Style(
-					s.Width(s.Fill), s.Height(s.Fill),
-					s.Align(s.Center), s.Justify(s.Center), s.Gap(12),
-				).Children(func() {
-					kubaiLayered(kkubai.Film(), 44, kkubai.Soft, true, nil)
-					ui.Show(func() bool { return a.InputPath.Get() != "" }, func() {
-						ui.Text("正在读取视频元数据…").Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.RGBA(255, 255, 255, 0.85)))
-					}, func() {
-						ui.Text("拖入视频文件或点击打开").Style(s.FontSize(12), s.TextColor(s.RGBA(255, 255, 255, 0.55)))
-						ui.PrimaryButton("打开视频").Style(stylePrimaryCTA).OnClick(a.OpenVideoDialog)
-					})
-				})
-			}, func() {
-				ui.Show(func() bool { return a.FallbackFrame.Get() == nil }, func() {
+		ui.Box().Ref(&stageEl).Style(styleStage).
+			DrawOver(func(p *ui.Painter, r ui.Rect) {
+				info := a.VideoInfo.Peek()
+				seg, _, ok := a.SelectedSegment()
+				if info == nil || !ok {
+					return
+				}
+				drawReadonlyCropOverlay(p, r, 0, *info, seg, a.CropAspectIdx.Peek(), true)
+			}).
+			Children(func() {
+				ui.Show(func() bool { return a.VideoInfo.Get() == nil }, func() {
 					ui.Column().Style(
 						s.Width(s.Fill), s.Height(s.Fill),
-						s.Align(s.Center), s.Justify(s.Center), s.Gap(6),
+						s.Align(s.Center), s.Justify(s.Center), s.Gap(12),
 					).Children(func() {
-						ui.Text("正在加载画面预览…").Style(s.FontSize(12), s.TextColor(s.RGBA(255, 255, 255, 0.55)))
+						kubaiLayered(kkubai.Film(), 44, kkubai.Soft, true, nil)
+						ui.Show(func() bool { return a.InputPath.Get() != "" }, func() {
+							ui.Text("正在读取视频元数据…").Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.RGBA(255, 255, 255, 0.85)))
+						}, func() {
+							ui.Text("拖入视频文件或点击打开").Style(s.FontSize(12), s.TextColor(s.RGBA(255, 255, 255, 0.55)))
+							ui.PrimaryButton("打开视频").Style(stylePrimaryCTA).OnClick(a.OpenVideoDialog)
+						})
 					})
 				}, func() {
-					ui.Image(func() ui.ImageSource {
-						return a.FallbackFrame.Get()
-					}).Fit(ui.Contain).Label("源视频画面").Style(s.Width(s.Fill), s.Height(s.Fill))
+					ui.Show(func() bool { return a.FallbackFrame.Get() == nil }, func() {
+						ui.Column().Style(
+							s.Width(s.Fill), s.Height(s.Fill),
+							s.Align(s.Center), s.Justify(s.Center), s.Gap(6),
+						).Children(func() {
+							ui.Text("正在加载画面预览…").Style(s.FontSize(12), s.TextColor(s.RGBA(255, 255, 255, 0.55)))
+						})
+					}, func() {
+						ui.Image(func() ui.ImageSource {
+							return a.FallbackFrame.Get()
+						}).Fit(ui.Contain).Label("源视频画面").Style(s.Width(s.Fill), s.Height(s.Fill), videoPose)
+					})
+
+					ui.Row().PassThrough(true).Style(
+						s.Position(s.Absolute), s.Top(12), s.Left(12),
+						s.Padding(5, 11), s.Radius(999),
+						s.Background(colorStagePill),
+						s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, 0.18)),
+					).Children(func() {
+						ui.Text(func() string {
+							seg, _, ok := a.SelectedSegmentTracked()
+							if !ok {
+								return ""
+							}
+							return FormatPreviewStatusSummary(seg, a.VideoInfo.Get(), HasRotationMismatch(a.Segments.Get()))
+						}).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.RGB(255, 255, 255)), s.SingleLine(true), styleTabular)
+					})
 				})
 			})
-		})
 
 		ui.Show(func() bool { return a.VideoInfo.Get() != nil }, func() {
 			ui.Column().Style(styleCardCompact, s.Gap(3)).Children(func() {
@@ -645,7 +682,7 @@ func (a *AppState) renderExportProgress() {
 func formatSegmentSummary(seg media.ClipSegment, info media.VideoInfo) string {
 	parts := []string{seg.Name}
 	if !seg.Crop.IsFull() {
-		w, h := media.EffectiveCropSize(seg.Crop, info)
+		w, h := EffectiveOutputSize(seg.Crop, &info, seg.Rotation)
 		parts = append(parts, fmt.Sprintf("裁剪 %d×%d", w, h))
 	}
 	if seg.Rotation != 0 {

@@ -16,26 +16,12 @@ func (a *AppState) renderSlimPreviewPane() {
 	var stageEl ui.Element
 	var timelineEl ui.Element
 
-	imageRectOf := func(bounds ui.Rect) ui.Rect {
+	imageRectOf := func(bounds ui.Rect, rot int) ui.Rect {
 		info := a.VideoInfo.Peek()
 		if info == nil || info.Width <= 0 || info.Height <= 0 || bounds.W <= 0 || bounds.H <= 0 {
 			return ui.Rect{}
 		}
-		sar := info.SampleAspectRatio
-		if sar <= 0 {
-			sar = 1
-		}
-		srcW := float64(info.Width) * sar
-		srcH := float64(info.Height)
-		scale := math.Min(float64(bounds.W)/srcW, float64(bounds.H)/srcH)
-		dw := float32(srcW * scale)
-		dh := float32(srcH * scale)
-		return ui.Rect{
-			X: bounds.X + (bounds.W-dw)/2,
-			Y: bounds.Y + (bounds.H-dh)/2,
-			W: dw,
-			H: dh,
-		}
+		return previewImageRect(bounds, 0, *info, rot)
 	}
 
 	ui.Effect(func() {
@@ -43,7 +29,26 @@ func (a *AppState) renderSlimPreviewPane() {
 		a.SlimScan.Get()
 		a.SlimScanFrame.Get()
 		a.VideoInfo.Get()
+		a.Segments.Get()
+		a.SelectedID.Get()
+		a.CropVersion.Get()
+		a.CropAspectIdx.Get()
+		if stageEl.Valid() {
+			stageEl.Size().Get()
+		}
 		stageEl.Repaint()
+	})
+
+	videoPose := ui.Transforms(func() []s.Transform {
+		seg, _, ok := a.SelectedSegmentTracked()
+		if !ok {
+			return nil
+		}
+		var sz ui.Size
+		if stageEl.Valid() {
+			sz = stageEl.Size().Get()
+		}
+		return previewVideoTransforms(sz, 0, a.VideoInfo.Get(), seg.Rotation, seg.Mirror)
 	})
 
 	ui.Effect(func() {
@@ -58,14 +63,20 @@ func (a *AppState) renderSlimPreviewPane() {
 	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Gap(10)).Children(func() {
 		ui.Box().Ref(&stageEl).Style(styleStage).
 			DrawOver(func(p *ui.Painter, r ui.Rect) {
-				if !a.SlimRunning.Peek() {
-					return
-				}
 				info := a.VideoInfo.Peek()
 				if info == nil {
 					return
 				}
-				img := imageRectOf(r)
+				running := a.SlimRunning.Peek()
+				rot := 0
+				if seg, _, ok := a.SelectedSegment(); ok {
+					rot = seg.Rotation
+					drawReadonlyCropOverlay(p, r, 0, *info, seg, a.CropAspectIdx.Peek(), !running)
+				}
+				if !running {
+					return
+				}
+				img := imageRectOf(r, rot)
 				if img.W <= 0 || img.H <= 0 {
 					return
 				}
@@ -192,7 +203,24 @@ func (a *AppState) renderSlimPreviewPane() {
 								}
 							}
 							return a.FallbackFrame.Get()
-						}).Fit(ui.Contain).Label("智能瘦身预览画面").Style(s.Width(s.Fill), s.Height(s.Fill))
+						}).Fit(ui.Contain).Label("智能瘦身预览画面").Style(s.Width(s.Fill), s.Height(s.Fill), videoPose)
+					})
+
+					ui.Show(func() bool { return !a.SlimRunning.Get() }, func() {
+						ui.Row().PassThrough(true).Style(
+							s.Position(s.Absolute), s.Top(12), s.Left(12),
+							s.Padding(5, 11), s.Radius(999),
+							s.Background(colorStagePill),
+							s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, 0.18)),
+						).Children(func() {
+							ui.Text(func() string {
+								seg, _, ok := a.SelectedSegmentTracked()
+								if !ok {
+									return ""
+								}
+								return FormatPreviewStatusSummary(seg, a.VideoInfo.Get(), HasRotationMismatch(a.Segments.Get()))
+							}).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.RGB(255, 255, 255)), s.SingleLine(true), styleTabular)
+						})
 					})
 				})
 			})

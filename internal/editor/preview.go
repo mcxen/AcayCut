@@ -33,40 +33,31 @@ func (a *AppState) renderPreviewStage() {
 	cursorSig := ui.NewSignal(s.CursorDefault)
 
 	var (
-		dragging   bool
-		gesture    cropGesture
-		anchor     [2]float64
-		beforeCrop media.CropRect
+		dragging       bool
+		gesture        cropGesture
+		anchor         [2]float64
+		beforeDispCrop media.CropRect
+		beforeSrcCrop  media.CropRect
+		dragRot        int
+		dragMirror     bool
 	)
 
-	imageRectOf := func(bounds ui.Rect) ui.Rect {
+	stagePad := func(m Mode) float32 {
+		if m == ModeCrop {
+			return 16
+		}
+		return 0
+	}
+
+	imageRectOf := func(bounds ui.Rect, rot int) ui.Rect {
 		info := a.VideoInfo.Peek()
 		if info == nil || info.Width <= 0 || info.Height <= 0 || bounds.W <= 0 || bounds.H <= 0 {
 			return ui.Rect{}
 		}
-		pad := float32(0)
-		if a.Mode.Peek() == ModeCrop {
-			pad = 16
-		}
-		availW := bounds.W - pad*2
-		availH := bounds.H - pad*2
-		if availW <= 0 || availH <= 0 {
-			return ui.Rect{}
-		}
-		srcW := float64(info.Width) * info.SampleAspectRatio
-		srcH := float64(info.Height)
-		scale := math.Min(float64(availW)/srcW, float64(availH)/srcH)
-		dw := float32(srcW * scale)
-		dh := float32(srcH * scale)
-		return ui.Rect{
-			X: bounds.X + (bounds.W-dw)/2,
-			Y: bounds.Y + (bounds.H-dh)/2,
-			W: dw,
-			H: dh,
-		}
+		return previewImageRect(bounds, stagePad(a.Mode.Peek()), *info, rot)
 	}
 
-	toSource := func(x, y float32, img ui.Rect) [2]float64 {
+	toDisplay := func(x, y float32, img ui.Rect) [2]float64 {
 		if img.W <= 0 || img.H <= 0 {
 			return [2]float64{0, 0}
 		}
@@ -75,23 +66,14 @@ func (a *AppState) renderPreviewStage() {
 		return [2]float64{u, v}
 	}
 
-	cropToScreen := func(crop media.CropRect, img ui.Rect) ui.Rect {
-		return ui.Rect{
-			X: img.X + float32(crop.X)*img.W,
-			Y: img.Y + float32(crop.Y)*img.H,
-			W: float32(crop.W) * img.W,
-			H: float32(crop.H) * img.H,
-		}
-	}
-
-	hitTestCrop := func(x, y float32, img ui.Rect, crop media.CropRect) cropGesture {
+	hitTestCrop := func(x, y float32, img ui.Rect, dispCrop media.CropRect) cropGesture {
 		if img.W <= 0 || img.H <= 0 {
 			return cropNone
 		}
-		if crop.IsFull() {
+		if dispCrop.IsFull() {
 			return cropDraw
 		}
-		cr := cropToScreen(crop, img)
+		cr := cropToScreenRect(dispCrop, img)
 		const tol = float32(11)
 		near := func(px, py float32) bool {
 			return float32(math.Abs(float64(x-px))) <= tol && float32(math.Abs(float64(y-py))) <= tol
@@ -139,7 +121,7 @@ func (a *AppState) renderPreviewStage() {
 		}
 	}
 
-	makeCropRect := func(start, end [2]float64) media.CropRect {
+	makeCropRect := func(start, end [2]float64, rot int) media.CropRect {
 		x1 := math.Min(start[0], end[0])
 		x2 := math.Max(start[0], end[0])
 		y1 := math.Min(start[1], end[1])
@@ -147,7 +129,8 @@ func (a *AppState) renderPreviewStage() {
 		ratio := a.AspectRatioValue()
 		info := a.VideoInfo.Peek()
 		if ratio > 0 && info != nil && info.Width > 0 && info.Height > 0 {
-			normAspect := ratio * float64(info.Height) / (float64(info.Width) * info.SampleAspectRatio)
+			dispW, dispH := previewDisplayDimensions(*info, rot)
+			normAspect := ratio * dispH / math.Max(1, dispW)
 			w := math.Max(x2-x1, (y2-y1)*normAspect)
 			h := w / normAspect
 			if end[0] < start[0] {
@@ -208,73 +191,63 @@ func (a *AppState) renderPreviewStage() {
 		return media.CropRect{X: x1, Y: y1, W: math.Max(0, x2-x1), H: math.Max(0, y2-y1)}.Clamp()
 	}
 
-	resizeCrop := func(g cropGesture, cur [2]float64) media.CropRect {
+	resizeCrop := func(g cropGesture, cur [2]float64, rot int) media.CropRect {
 		ratio := a.AspectRatioValue()
 		info := a.VideoInfo.Peek()
 		normAspect := 0.0
 		if ratio > 0 && info != nil && info.Width > 0 && info.Height > 0 {
-			normAspect = ratio * float64(info.Height) / (float64(info.Width) * info.SampleAspectRatio)
+			dispW, dispH := previewDisplayDimensions(*info, rot)
+			normAspect = ratio * dispH / math.Max(1, dispW)
 		}
 		switch g {
 		case cropTL:
-			return makeCropRect([2]float64{beforeCrop.Right(), beforeCrop.Bottom()}, cur)
+			return makeCropRect([2]float64{beforeDispCrop.Right(), beforeDispCrop.Bottom()}, cur, rot)
 		case cropTR:
-			return makeCropRect([2]float64{beforeCrop.X, beforeCrop.Bottom()}, cur)
+			return makeCropRect([2]float64{beforeDispCrop.X, beforeDispCrop.Bottom()}, cur, rot)
 		case cropBL:
-			return makeCropRect([2]float64{beforeCrop.Right(), beforeCrop.Y}, cur)
+			return makeCropRect([2]float64{beforeDispCrop.Right(), beforeDispCrop.Y}, cur, rot)
 		case cropBR:
-			return makeCropRect([2]float64{beforeCrop.X, beforeCrop.Y}, cur)
+			return makeCropRect([2]float64{beforeDispCrop.X, beforeDispCrop.Y}, cur, rot)
 		case cropLeft:
-			left := clampF(cur[0], 0, beforeCrop.Right()-0.02)
-			w := beforeCrop.Right() - left
+			left := clampF(cur[0], 0, beforeDispCrop.Right()-0.02)
+			w := beforeDispCrop.Right() - left
 			if normAspect > 0 {
 				h := w / normAspect
-				cy := beforeCrop.Y + beforeCrop.H/2
+				cy := beforeDispCrop.Y + beforeDispCrop.H/2
 				return media.CropRect{X: left, Y: clampF(cy-h/2, 0, math.Max(0, 1-h)), W: w, H: math.Min(1, h)}.Clamp()
 			}
-			return media.CropRect{X: left, Y: beforeCrop.Y, W: w, H: beforeCrop.H}.Clamp()
+			return media.CropRect{X: left, Y: beforeDispCrop.Y, W: w, H: beforeDispCrop.H}.Clamp()
 		case cropRight:
-			right := clampF(cur[0], beforeCrop.X+0.02, 1)
-			w := right - beforeCrop.X
+			right := clampF(cur[0], beforeDispCrop.X+0.02, 1)
+			w := right - beforeDispCrop.X
 			if normAspect > 0 {
 				h := w / normAspect
-				cy := beforeCrop.Y + beforeCrop.H/2
-				return media.CropRect{X: beforeCrop.X, Y: clampF(cy-h/2, 0, math.Max(0, 1-h)), W: w, H: math.Min(1, h)}.Clamp()
+				cy := beforeDispCrop.Y + beforeDispCrop.H/2
+				return media.CropRect{X: beforeDispCrop.X, Y: clampF(cy-h/2, 0, math.Max(0, 1-h)), W: w, H: math.Min(1, h)}.Clamp()
 			}
-			return media.CropRect{X: beforeCrop.X, Y: beforeCrop.Y, W: w, H: beforeCrop.H}.Clamp()
+			return media.CropRect{X: beforeDispCrop.X, Y: beforeDispCrop.Y, W: w, H: beforeDispCrop.H}.Clamp()
 		case cropTop:
-			top := clampF(cur[1], 0, beforeCrop.Bottom()-0.02)
-			h := beforeCrop.Bottom() - top
+			top := clampF(cur[1], 0, beforeDispCrop.Bottom()-0.02)
+			h := beforeDispCrop.Bottom() - top
 			if normAspect > 0 {
 				w := h * normAspect
-				cx := beforeCrop.X + beforeCrop.W/2
+				cx := beforeDispCrop.X + beforeDispCrop.W/2
 				return media.CropRect{X: clampF(cx-w/2, 0, math.Max(0, 1-w)), Y: top, W: math.Min(1, w), H: h}.Clamp()
 			}
-			return media.CropRect{X: beforeCrop.X, Y: top, W: beforeCrop.W, H: h}.Clamp()
+			return media.CropRect{X: beforeDispCrop.X, Y: top, W: beforeDispCrop.W, H: h}.Clamp()
 		case cropBottom:
-			bottom := clampF(cur[1], beforeCrop.Y+0.02, 1)
-			h := bottom - beforeCrop.Y
+			bottom := clampF(cur[1], beforeDispCrop.Y+0.02, 1)
+			h := bottom - beforeDispCrop.Y
 			if normAspect > 0 {
 				w := h * normAspect
-				cx := beforeCrop.X + beforeCrop.W/2
-				return media.CropRect{X: clampF(cx-w/2, 0, math.Max(0, 1-w)), Y: beforeCrop.Y, W: math.Min(1, w), H: h}.Clamp()
+				cx := beforeDispCrop.X + beforeDispCrop.W/2
+				return media.CropRect{X: clampF(cx-w/2, 0, math.Max(0, 1-w)), Y: beforeDispCrop.Y, W: math.Min(1, w), H: h}.Clamp()
 			}
-			return media.CropRect{X: beforeCrop.X, Y: beforeCrop.Y, W: beforeCrop.W, H: h}.Clamp()
+			return media.CropRect{X: beforeDispCrop.X, Y: beforeDispCrop.Y, W: beforeDispCrop.W, H: h}.Clamp()
 		default:
-			return beforeCrop
+			return beforeDispCrop
 		}
 	}
-
-	ui.Effect(func() {
-		if a.Mode.Get() == ModeCrop {
-			a.CropVersion.Get()
-			a.CropAspectIdx.Get()
-			a.VideoInfo.Get()
-			a.SelectedID.Get()
-			a.Segments.Get()
-		}
-		stageEl.Repaint()
-	})
 
 	ui.Box().Ref(&stageEl).Focusable().
 		Style(styleStage, s.Cursor(cursorSig)).
@@ -283,67 +256,78 @@ func (a *AppState) renderPreviewStage() {
 				cursorSig.Set(s.CursorDefault)
 				return
 			}
+			seg, _, ok := a.SelectedSegment()
+			if !ok {
+				cursorSig.Set(s.CursorDefault)
+				return
+			}
 			b := stageEl.Bounds()
-			img := imageRectOf(ui.Rect{W: b.W, H: b.H})
+			img := imageRectOf(ui.Rect{W: b.W, H: b.H}, seg.Rotation)
 			if x < img.X || x > img.X+img.W || y < img.Y || y > img.Y+img.H {
 				cursorSig.Set(s.CursorDefault)
 				return
 			}
-			seg, _, ok := a.SelectedSegment()
-			if !ok {
-				return
-			}
-			cursorSig.Set(cursorForGesture(hitTestCrop(x, y, img, seg.Crop)))
+			dispCrop := sourceCropToDisplay(seg.Crop, seg.Rotation, seg.Mirror)
+			cursorSig.Set(cursorForGesture(hitTestCrop(x, y, img, dispCrop)))
 		}).
 		OnPointer(func(ev ui.PointerEvent) {
 			if a.Mode.Peek() != ModeCrop || a.VideoInfo.Peek() == nil {
 				return
 			}
 			b := stageEl.Bounds()
-			img := imageRectOf(ui.Rect{W: b.W, H: b.H})
-			if img.W <= 0 || img.H <= 0 {
-				return
-			}
 			switch ev.Kind {
 			case ui.PointerPress:
 				if ev.Button != 0 || dragging {
-					return
-				}
-				if ev.X < img.X-12 || ev.X > img.X+img.W+12 || ev.Y < img.Y-12 || ev.Y > img.Y+img.H+12 {
 					return
 				}
 				seg, _, ok := a.SelectedSegment()
 				if !ok {
 					return
 				}
+				img := imageRectOf(ui.Rect{W: b.W, H: b.H}, seg.Rotation)
+				if img.W <= 0 || img.H <= 0 {
+					return
+				}
+				if ev.X < img.X-12 || ev.X > img.X+img.W+12 || ev.Y < img.Y-12 || ev.Y > img.Y+img.H+12 {
+					return
+				}
 				stageEl.Focus()
 				a.BeginEditTransaction()
 				dragging = true
-				beforeCrop = seg.Crop
-				anchor = toSource(ev.X, ev.Y, img)
-				gesture = hitTestCrop(ev.X, ev.Y, img, seg.Crop)
+				dragRot = seg.Rotation
+				dragMirror = seg.Mirror
+				beforeSrcCrop = seg.Crop
+				beforeDispCrop = sourceCropToDisplay(seg.Crop, dragRot, dragMirror)
+				anchor = toDisplay(ev.X, ev.Y, img)
+				gesture = hitTestCrop(ev.X, ev.Y, img, beforeDispCrop)
 				cursorSig.Set(cursorForGesture(gesture))
 			case ui.PointerMove:
 				if !dragging {
 					return
 				}
-				cur := toSource(ev.X, ev.Y, img)
+				img := imageRectOf(ui.Rect{W: b.W, H: b.H}, dragRot)
+				if img.W <= 0 || img.H <= 0 {
+					return
+				}
+				cur := toDisplay(ev.X, ev.Y, img)
+				var nextDisp media.CropRect
 				switch gesture {
 				case cropMove:
 					dx := cur[0] - anchor[0]
 					dy := cur[1] - anchor[1]
-					nx := clampF(beforeCrop.X+dx, 0, 1-beforeCrop.W)
-					ny := clampF(beforeCrop.Y+dy, 0, 1-beforeCrop.H)
-					a.SetSelectedCrop(media.CropRect{X: nx, Y: ny, W: beforeCrop.W, H: beforeCrop.H})
+					nx := clampF(beforeDispCrop.X+dx, 0, 1-beforeDispCrop.W)
+					ny := clampF(beforeDispCrop.Y+dy, 0, 1-beforeDispCrop.H)
+					nextDisp = media.CropRect{X: nx, Y: ny, W: beforeDispCrop.W, H: beforeDispCrop.H}
 				case cropDraw:
-					a.SetSelectedCrop(makeCropRect(anchor, cur))
+					nextDisp = makeCropRect(anchor, cur, dragRot)
 				default:
-					a.SetSelectedCrop(resizeCrop(gesture, cur))
+					nextDisp = resizeCrop(gesture, cur, dragRot)
 				}
+				a.SetSelectedCrop(displayCropToSource(nextDisp, dragRot, dragMirror))
 			case ui.PointerRelease, ui.PointerCancel:
 				if dragging {
 					if ev.Kind == ui.PointerCancel {
-						a.SetSelectedCrop(beforeCrop)
+						a.SetSelectedCrop(beforeSrcCrop)
 					}
 					a.EndEditTransaction(ev.Kind == ui.PointerCancel)
 				}
@@ -363,7 +347,7 @@ func (a *AppState) renderPreviewStage() {
 			if ev.Key == ui.KeyEscape && dragging {
 				dragging = false
 				gesture = cropNone
-				a.SetSelectedCrop(beforeCrop)
+				a.SetSelectedCrop(beforeSrcCrop)
 				a.EndEditTransaction(true)
 				return true
 			}
@@ -371,45 +355,53 @@ func (a *AppState) renderPreviewStage() {
 			if ev.Mods&ui.Shift != 0 {
 				stepPx = 10.0
 			}
+			dispW, dispH := previewDisplayDimensions(*info, seg.Rotation)
 			dx, dy := 0.0, 0.0
 			switch ev.Key {
 			case ui.KeyLeft:
-				dx = -stepPx / math.Max(1, float64(info.Width))
+				dx = -stepPx / math.Max(1, dispW)
 			case ui.KeyRight:
-				dx = stepPx / math.Max(1, float64(info.Width))
+				dx = stepPx / math.Max(1, dispW)
 			case ui.KeyUp:
-				dy = -stepPx / math.Max(1, float64(info.Height))
+				dy = -stepPx / math.Max(1, dispH)
 			case ui.KeyDown:
-				dy = stepPx / math.Max(1, float64(info.Height))
+				dy = stepPx / math.Max(1, dispH)
 			default:
 				return false
 			}
-			if seg.Crop.IsFull() {
+			dispCrop := sourceCropToDisplay(seg.Crop, seg.Rotation, seg.Mirror)
+			if dispCrop.IsFull() {
 				return true
 			}
-			nx := clampF(seg.Crop.X+dx, 0, 1-seg.Crop.W)
-			ny := clampF(seg.Crop.Y+dy, 0, 1-seg.Crop.H)
+			nx := clampF(dispCrop.X+dx, 0, 1-dispCrop.W)
+			ny := clampF(dispCrop.Y+dy, 0, 1-dispCrop.H)
 			a.pushUndoTag("crop-nudge")
-			a.SetSelectedCrop(media.CropRect{X: nx, Y: ny, W: seg.Crop.W, H: seg.Crop.H})
+			nextDisp := media.CropRect{X: nx, Y: ny, W: dispCrop.W, H: dispCrop.H}
+			a.SetSelectedCrop(displayCropToSource(nextDisp, seg.Rotation, seg.Mirror))
 			return true
 		}).
 		DrawOver(func(p *ui.Painter, r ui.Rect) {
-			if a.Mode.Peek() != ModeCrop {
-				return
-			}
 			info := a.VideoInfo.Peek()
 			seg, _, ok := a.SelectedSegment()
 			if info == nil || !ok {
 				return
 			}
-			img := imageRectOf(r)
+			mode := a.Mode.Peek()
+			if mode == ModeEdit {
+				drawReadonlyCropOverlay(p, r, 0, *info, seg, a.CropAspectIdx.Peek(), seg.Rotation != 0)
+				return
+			}
+			if mode != ModeCrop {
+				return
+			}
+			img := imageRectOf(r, seg.Rotation)
 			if img.W <= 0 || img.H <= 0 {
 				return
 			}
-			crop := seg.Crop
-			cr := cropToScreen(crop, img)
+			dispCrop := sourceCropToDisplay(seg.Crop, seg.Rotation, seg.Mirror)
+			cr := cropToScreenRect(dispCrop, img)
 
-			if !crop.IsFull() {
+			if !seg.Crop.IsFull() {
 				shade := s.RGBA(0, 0, 0, 0.58)
 				if cr.Y > img.Y {
 					p.Fill(ui.Rect{X: img.X, Y: img.Y, W: img.W, H: cr.Y - img.Y}, shade, 0)
@@ -433,6 +425,7 @@ func (a *AppState) renderPreviewStage() {
 				p.Line(cr.X, gy, cr.X+cr.W, gy, 1, gridCol)
 			}
 
+			p.Border(cr, s.RGBA(0, 0, 0, 0.45), 3.4, 1)
 			p.Border(cr, s.RGB(255, 255, 255), 2, 1)
 
 			handles := [8][2]float32{
@@ -449,16 +442,14 @@ func (a *AppState) renderPreviewStage() {
 			for _, h := range handles {
 				hr := ui.Rect{X: h[0] - hs/2, Y: h[1] - hs/2, W: hs, H: hs}
 				p.Fill(hr, s.RGB(255, 255, 255), 2.5)
-				p.Border(hr, s.RGBA(0, 0, 0, 0.25), 1, 2.5)
+				p.Border(hr, s.RGBA(0, 0, 0, 0.30), 1, 2.5)
 			}
 
-			cw, ch := media.EffectiveCropSize(crop, *info)
-			ratioTag := cropRatioTag(a.CropAspectIdx.Peek())
-			badgeText := fmt.Sprintf("%d × %d", cw, ch)
-			if ratioTag != "" {
-				badgeText += " · " + ratioTag
+			badgeText := FormatCropOverlayLabel(seg, info, a.CropAspectIdx.Peek(), false)
+			if badgeText == "" {
+				return
 			}
-			layout := p.ShapeText(badgeText, s.Of(s.FontSize(11), s.FontWeight(s.Semibold)), 0)
+			layout := p.ShapeText(badgeText, s.Of(s.FontSize(11), s.FontWeight(s.Semibold), styleTabular), 0)
 			bw := layout.Width + 16
 			bh := layout.Height + 8
 			bx := cr.X + 8
@@ -469,8 +460,10 @@ func (a *AppState) renderPreviewStage() {
 			if by+bh > img.Y+img.H-4 {
 				by = img.Y + img.H - bh - 4
 			}
-			p.Fill(ui.Rect{X: bx, Y: by, W: bw, H: bh}, s.Palette.Accent, 999)
-			p.Text(layout, bx+8, by+4, s.RGB(255, 255, 255))
+			pr := ui.Rect{X: bx, Y: by, W: bw, H: bh}
+			p.Fill(pr, s.Palette.Accent.Alpha(0.94), 999)
+			p.Border(pr, s.RGBA(255, 255, 255, 0.28), 1, 999)
+			p.Text(layout, bx+8, by+4, s.Palette.AccentText)
 		}).
 		Children(func() {
 			ui.Show(func() bool { return a.VideoInfo.Get() == nil }, func() {
@@ -497,32 +490,16 @@ func (a *AppState) renderPreviewStage() {
 						return s.Padding(0)
 					}),
 				).Children(func() {
-					videoPose := s.Dynamic(func() s.Attr {
-						if a.Mode.Get() == ModeCrop {
-							return s.Pose(s.Transform{})
-						}
+					videoPose := ui.Transforms(func() []s.Transform {
 						seg, _, ok := a.SelectedSegmentTracked()
 						if !ok {
-							return s.Pose(s.Transform{})
+							return nil
 						}
-						sx := float32(1)
-						if seg.Mirror {
-							sx = -1
+						var sz ui.Size
+						if stageEl.Valid() {
+							sz = stageEl.Size().Get()
 						}
-						scale := float32(1)
-						if info := a.VideoInfo.Get(); info != nil && (seg.Rotation == 90 || seg.Rotation == 270) {
-							if info.Width > info.Height {
-								scale = float32(info.Height) / float32(info.Width)
-							} else {
-								scale = float32(info.Width) / float32(info.Height)
-							}
-						}
-						return s.Pose(s.Transform{
-							Rotate: float32(seg.Rotation),
-							Scale:  scale,
-							ScaleX: sx,
-							ScaleY: 1,
-						})
+						return previewVideoTransforms(sz, stagePad(a.Mode.Get()), a.VideoInfo.Get(), seg.Rotation, seg.Mirror)
 					})
 
 					ui.Show(func() bool {
@@ -576,6 +553,19 @@ func (a *AppState) renderPreviewStage() {
 				})
 			})
 		})
+
+	ui.Effect(func() {
+		a.Mode.Get()
+		a.CropVersion.Get()
+		a.CropAspectIdx.Get()
+		a.VideoInfo.Get()
+		a.SelectedID.Get()
+		a.Segments.Get()
+		if stageEl.Valid() {
+			stageEl.Size().Get()
+		}
+		stageEl.Repaint()
+	})
 }
 
 func (a *AppState) renderTransportBar() {
@@ -701,8 +691,12 @@ func (a *AppState) renderTransportBar() {
 					if !ok {
 						return fmt.Sprintf("源画面 %d × %d", info.Width, info.Height)
 					}
-					cw, ch := media.EffectiveCropSize(seg.Crop, *info)
-					return fmt.Sprintf("源画面 %d × %d · 选区 %d × %d", info.Width, info.Height, cw, ch)
+					cw, ch := EffectiveOutputSize(seg.Crop, info, seg.Rotation)
+					out := fmt.Sprintf("源画面 %d × %d · 输出 %d × %d", info.Width, info.Height, cw, ch)
+					if rot := media.NormalizeRotationCW(seg.Rotation); rot != 0 {
+						out += " · " + RotationBadgeText(rot)
+					}
+					return out
 				}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoWrap(true), styleTabular)
 			}, func() {
 				repeatHovered := ui.NewSignal(false)

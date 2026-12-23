@@ -258,12 +258,16 @@ type AppState struct {
 	tickCancel          func()
 	thumbDebounceCancel func()
 
-	mediaCache       map[string]*cachedAssetMedia
-	editMediaForPath string
-	lastScrubDecode  time.Time
-	lastScanFrameAt  time.Time
-	lastScanFrameTs  float64
-	slimRunSeq       uint64
+	mediaCache          map[string]*cachedAssetMedia
+	editMediaForPath    string
+	lastScrubDecode     time.Time
+	lastScanFrameAt     time.Time
+	lastScanFrameTs     float64
+	slimRunSeq          uint64
+	seekGuard           playbackSeekGuard
+	activePlayEnd       float64
+	activePlayLoopStart float64
+	activePlaySegID     int
 }
 
 func NewAppState(win *mygo.Window) *AppState {
@@ -1340,18 +1344,24 @@ func (a *AppState) OnInvertSelectionChanged() {
 	}
 }
 
-func (a *AppState) SelectSegment(id int) {
+func (a *AppState) selectSegmentNoSeek(id int) (media.ClipSegment, bool) {
 	segs := a.Segments.Peek()
 	for _, seg := range segs {
 		if seg.ID == id {
-			a.StopPlayback()
 			a.SelectedID.Set(id)
 			a.syncControlsFromSegment(seg)
-			a.Seek(seg.Start)
 			a.refreshStartEndThumbs(seg.Start, seg.End)
 			a.CropVersion.Update(func(v int) int { return v + 1 })
-			return
+			return seg, true
 		}
+	}
+	return media.ClipSegment{}, false
+}
+
+func (a *AppState) SelectSegment(id int) {
+	a.StopPlayback()
+	if seg, ok := a.selectSegmentNoSeek(id); ok {
+		a.Seek(seg.Start)
 	}
 }
 
@@ -1604,7 +1614,10 @@ func (a *AppState) PlayResultSequence() {
 			p.SetRate(curSeg.Speed)
 			p.SetVolume(math.Min(1, curSeg.Volume))
 			p.SetMuted(a.Muted.Peek())
-			p.Seek(time.Duration(startPos * float64(time.Second)))
+			a.seekGuard.Arm(startPos, curSeg.Speed, time.Now())
+			if shouldIssueNativeSeek(p.Position().Seconds(), startPos, p.Ended()) {
+				p.Seek(time.Duration(startPos * float64(time.Second)))
+			}
 			p.Play()
 			a.startNativePlaybackClock()
 			return
@@ -1615,18 +1628,26 @@ func (a *AppState) PlayResultSequence() {
 
 func (a *AppState) PlayFromCurrent() {
 	info := a.VideoInfo.Peek()
-	seg, _, ok := a.SelectedSegment()
-	if info == nil || !ok {
+	if info == nil {
 		return
 	}
+	plan := resolvePlaybackPlan(a.Playhead.Peek(), info.Duration, a.Segments.Peek(), a.SelectedID.Peek())
+	if !plan.Valid {
+		return
+	}
+	if plan.SelectSegmentID != 0 {
+		a.selectSegmentNoSeek(plan.SelectSegmentID)
+	}
 	a.PreviewResultMode.Set(false)
-	pos := a.Playhead.Peek()
-	if pos < seg.Start || pos >= seg.End-0.02 {
-		pos = seg.Start
+	pos := plan.StartPos
+	if math.Abs(pos-a.Playhead.Peek()) > 1e-6 {
 		a.Playhead.Set(pos)
 	}
+	a.activePlayEnd = plan.EndPos
+	a.activePlayLoopStart = plan.LoopStart
+	a.activePlaySegID = plan.SegmentID
 	a.IsPlaying.Set(true)
-	rate := seg.Speed
+	rate := plan.Speed
 	if a.shuttleRate > 0 {
 		rate = a.shuttleRate
 	}
@@ -1634,18 +1655,26 @@ func (a *AppState) PlayFromCurrent() {
 	if a.UseNativePlayer.Peek() {
 		if p := a.NativePlayer.Peek(); p != nil {
 			p.SetRate(rate)
-			p.SetVolume(math.Min(1, seg.Volume))
+			p.SetVolume(math.Min(1, plan.Volume))
 			p.SetMuted(a.Muted.Peek())
-			p.Seek(time.Duration(pos * float64(time.Second)))
+			a.seekGuard.Arm(pos, rate, time.Now())
+			if shouldIssueNativeSeek(p.Position().Seconds(), pos, p.Ended()) {
+				p.Seek(time.Duration(pos * float64(time.Second)))
+			}
 			p.Play()
 			a.startNativePlaybackClock()
 			return
 		}
 	}
 
-	segCopy := seg
-	segCopy.Speed = rate
-	a.playFallbackSequence([]media.ClipSegment{segCopy}, 0, pos)
+	playSeg := media.ClipSegment{
+		ID:     plan.SegmentID,
+		Start:  pos,
+		End:    plan.EndPos,
+		Speed:  rate,
+		Volume: plan.Volume,
+	}
+	a.playFallbackSequence([]media.ClipSegment{playSeg}, 0, pos)
 }
 
 func (a *AppState) playFallbackSequence(plan []media.ClipSegment, startIdx int, startPos float64) {
@@ -1716,12 +1745,11 @@ func (a *AppState) playFallbackSequence(plan []media.ClipSegment, startIdx int, 
 					a.PlayResultSequence()
 					return
 				}
-				if seg, _, ok := a.SelectedSegment(); ok {
-					a.Playhead.Set(seg.Start)
-					a.IsPlaying.Set(false)
-					a.PlayFromCurrent()
-					return
-				}
+				loopStart := a.activePlayLoopStart
+				a.Playhead.Set(loopStart)
+				a.IsPlaying.Set(false)
+				a.PlayFromCurrent()
+				return
 			}
 			a.StopPlayback()
 		})
@@ -1747,7 +1775,10 @@ func (a *AppState) startNativePlaybackClock() {
 				a.StopPlayback()
 				return
 			}
-			pos := p.Position().Seconds()
+			rawPos := p.Position().Seconds()
+			rawEnded := p.Ended()
+			pos, _, ignoreEnded := a.seekGuard.Resolve(rawPos, rawEnded, time.Now())
+			ended := rawEnded && !ignoreEnded
 
 			if a.PreviewResultMode.Peek() {
 				plan := a.EffectiveExportSegments()
@@ -1757,13 +1788,14 @@ func (a *AppState) startNativePlaybackClock() {
 					return
 				}
 				cur := plan[idx]
-				if pos >= cur.End-0.01 || p.Ended() {
+				if pos >= cur.End-0.01 || ended {
 					if idx+1 < len(plan) {
 						nextIdx := idx + 1
 						a.PreviewSegIndex.Set(nextIdx)
 						next := plan[nextIdx]
 						p.SetRate(next.Speed)
 						p.SetVolume(math.Min(1, next.Volume))
+						a.seekGuard.Arm(next.Start, next.Speed, time.Now())
 						p.Seek(time.Duration(next.Start * float64(time.Second)))
 						p.Play()
 						a.Playhead.Set(next.Start)
@@ -1775,6 +1807,7 @@ func (a *AppState) startNativePlaybackClock() {
 						first := plan[0]
 						p.SetRate(first.Speed)
 						p.SetVolume(math.Min(1, first.Volume))
+						a.seekGuard.Arm(first.Start, first.Speed, time.Now())
 						p.Seek(time.Duration(first.Start * float64(time.Second)))
 						p.Play()
 						a.Playhead.Set(first.Start)
@@ -1782,6 +1815,7 @@ func (a *AppState) startNativePlaybackClock() {
 						return
 					}
 					p.Pause()
+					a.seekGuard.Clear()
 					a.Playhead.Set(cur.End)
 					a.PreviewResultMode.Set(false)
 					a.IsPlaying.Set(false)
@@ -1792,21 +1826,43 @@ func (a *AppState) startNativePlaybackClock() {
 				return
 			}
 
-			seg, _, ok := a.SelectedSegment()
-			if !ok {
+			endPos := a.activePlayEnd
+			loopStart := a.activePlayLoopStart
+			loopRate := 1.0
+			if a.activePlaySegID != 0 {
+				for _, seg := range a.Segments.Peek() {
+					if seg.ID == a.activePlaySegID {
+						endPos = seg.End
+						loopStart = seg.Start
+						loopRate = math.Max(0.25, seg.Speed)
+						break
+					}
+				}
+			}
+			if endPos <= 0 {
+				if info := a.VideoInfo.Peek(); info != nil {
+					endPos = info.Duration
+				}
+			}
+			if endPos <= 0 {
 				a.StopPlayback()
 				return
 			}
-			if pos >= seg.End-0.01 || p.Ended() {
+			if a.shuttleRate > 0 {
+				loopRate = a.shuttleRate
+			}
+			if pos >= endPos-0.01 || ended {
 				if a.LoopSegment.Peek() {
-					p.Seek(time.Duration(seg.Start * float64(time.Second)))
+					a.seekGuard.Arm(loopStart, loopRate, time.Now())
+					p.Seek(time.Duration(loopStart * float64(time.Second)))
 					p.Play()
-					a.Playhead.Set(seg.Start)
+					a.Playhead.Set(loopStart)
 					schedule()
 					return
 				}
 				p.Pause()
-				a.Playhead.Set(seg.End)
+				a.seekGuard.Clear()
+				a.Playhead.Set(endPos)
 				a.shuttleRate = 0
 				a.IsPlaying.Set(false)
 				return
@@ -1823,6 +1879,7 @@ func (a *AppState) StopPlayback() {
 		a.tickCancel()
 		a.tickCancel = nil
 	}
+	a.seekGuard.Clear()
 	a.cancelField(&a.playCancel)
 	if p := a.NativePlayer.Peek(); p != nil {
 		p.Pause()
@@ -2316,7 +2373,14 @@ func (a *AppState) AspectRatioValue() float64 {
 	switch idx {
 	case 1:
 		if info != nil && info.Height > 0 {
-			return float64(info.Width) * info.SampleAspectRatio / float64(info.Height)
+			rot := 0
+			if seg, _, ok := a.SelectedSegment(); ok {
+				rot = seg.Rotation
+			}
+			dw, dh := previewDisplayDimensions(*info, rot)
+			if dh > 0 {
+				return dw / dh
+			}
 		}
 		return 0
 	case 2:
@@ -2352,14 +2416,21 @@ func (a *AppState) ApplyAspectPreset(idx int) {
 	if target <= 0 {
 		return
 	}
-	srcAspect := float64(info.Width) * info.SampleAspectRatio / float64(info.Height)
+	rot := 0
+	mirror := false
+	if seg, _, ok := a.SelectedSegment(); ok {
+		rot = seg.Rotation
+		mirror = seg.Mirror
+	}
+	dispW, dispH := previewDisplayDimensions(*info, rot)
+	dispAspect := dispW / math.Max(1, dispH)
 	var w, h float64
-	if target > srcAspect {
+	if target > dispAspect {
 		w = 1.0
-		h = srcAspect / target
+		h = dispAspect / target
 	} else {
 		h = 1.0
-		w = target / srcAspect
+		w = target / dispAspect
 	}
 	a.pushUndo()
 	if idx == 1 {
@@ -2368,7 +2439,8 @@ func (a *AppState) ApplyAspectPreset(idx int) {
 	}
 	x := (1.0 - w) / 2.0
 	y := (1.0 - h) / 2.0
-	a.SetSelectedCrop(media.CropRect{X: x, Y: y, W: w, H: h})
+	srcCrop := displayCropToSource(media.CropRect{X: x, Y: y, W: w, H: h}, rot, mirror)
+	a.SetSelectedCrop(srcCrop)
 }
 
 func (a *AppState) AddSegment() {
@@ -3054,13 +3126,13 @@ func (a *AppState) ExportSegments() {
 		defer cancelJobs()
 
 		type segExportSummary struct {
-			outPath    string
-			outBytes   int64
-			estBytes   int64
-			retried    bool
-			cropped    bool
-			rot        media.RotationDecision
-			usedMeta   bool
+			outPath  string
+			outBytes int64
+			estBytes int64
+			retried  bool
+			cropped  bool
+			rot      media.RotationDecision
+			usedMeta bool
 		}
 
 		progressPerSeg := make([]float64, total)

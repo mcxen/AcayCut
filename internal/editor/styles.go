@@ -8,18 +8,26 @@ import (
 )
 
 var (
-	colorCanvasBg      = s.LightDark(s.Hex("#F5F6F8"), s.Hex("#14161A"))
-	colorHeaderBg      = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#1B1E24"))
-	colorHeaderVibrant = s.LightDark(s.RGBA(255, 255, 255, 0.72), s.RGBA(27, 30, 36, 0.68))
-	colorCardBg        = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#1D2026"))
-	colorCardSubBg     = s.LightDark(s.Hex("#F2F4F7"), s.Hex("#262A33"))
-	colorSegTrackBg    = s.LightDark(s.Hex("#EEF0F4"), s.Hex("#252932"))
-	colorSegPillBg     = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#343A46"))
-	colorStageBg       = s.Hex("#0B0D12")
-	colorStagePill     = s.RGBA(14, 17, 23, 0.72)
-	colorPlayhead      = s.Hex("#EF4444")
-	colorRowActive     = s.LightDark(s.Hex("#EEF5FF"), s.Hex("#1C2C45"))
-	colorSubtleText    = s.Palette.TextMuted
+	colorCanvasBg         = s.LightDark(s.Hex("#F5F6F8"), s.Hex("#14161A"))
+	colorHeaderBg         = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#1B1E24"))
+	colorHeaderVibrant    = s.LightDark(s.RGBA(255, 255, 255, 0.72), s.RGBA(27, 30, 36, 0.68))
+	colorCardBg           = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#1D2026"))
+	colorCardSubBg        = s.LightDark(s.Hex("#F2F4F7"), s.Hex("#262A33"))
+	colorSegTrackBg       = s.LightDark(s.Hex("#EEF0F4"), s.Hex("#252932"))
+	colorSegPillBg        = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#343A46"))
+	colorStageBg          = s.Hex("#0B0D12")
+	colorStagePill        = s.RGBA(14, 17, 23, 0.72)
+	colorPlayhead         = s.Hex("#EF4444")
+	colorRowActive        = s.LightDark(s.Hex("#EEF5FF"), s.Hex("#1C2C45"))
+	colorSubtleText       = s.Palette.TextMuted
+	colorBadgeAmberBg     = s.LightDark(s.Hex("#FEF3C7"), s.RGBA(245, 158, 11, 0.22))
+	colorBadgeAmberBorder = s.LightDark(s.Hex("#F59E0B"), s.Hex("#F59E0B").Alpha(0.65))
+	colorBadgeAmberText   = s.LightDark(s.Hex("#92400E"), s.Hex("#FCD34D"))
+	colorBadgeCropBg      = s.LightDark(s.Hex("#DBEAFE"), s.RGBA(59, 130, 246, 0.22))
+	colorBadgeCropBorder  = s.LightDark(s.Hex("#93C5FD"), s.Hex("#60A5FA").Alpha(0.55))
+	colorBadgeCropText    = s.LightDark(s.Hex("#1D4ED8"), s.Hex("#93C5FD"))
+	colorBadgeNeutralBg   = s.LightDark(s.Hex("#EEF2F6"), s.Hex("#2C323E"))
+	colorBadgeMutedBg     = s.LightDark(s.Hex("#F3F4F6"), s.Hex("#242933"))
 )
 
 var (
@@ -143,7 +151,7 @@ var (
 	styleStage = s.Of(
 		s.Width(s.Fill),
 		s.Grow(1),
-		s.MinHeight(240),
+		s.MinHeight(180),
 		s.Radius(14),
 		s.Background(colorStageBg),
 		s.Overflow(s.Clip),

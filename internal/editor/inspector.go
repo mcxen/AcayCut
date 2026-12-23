@@ -12,12 +12,34 @@ import (
 	"github.com/mcxen/AcayCut/internal/media"
 )
 
+// renderSegmentListBadge renders one setting pill in a segment list row.
+// Added during review: agy round was interrupted before defining it.
+func renderSegmentListBadge(b SegmentBadge) {
+	bg, border, txt := colorBadgeNeutralBg, s.Palette.Border, s.Palette.Text
+	switch {
+	case b.Kind == BadgeRotation && b.Accent:
+		bg, border, txt = colorBadgeAmberBg, colorBadgeAmberBorder, colorBadgeAmberText
+	case b.Kind == BadgeRotation && b.Muted:
+		bg, txt = colorBadgeMutedBg, s.Palette.TextMuted
+	case b.Kind == BadgeCrop:
+		bg, border, txt = colorBadgeCropBg, colorBadgeCropBorder, colorBadgeCropText
+	}
+	ui.Box().Style(
+		s.Padding(1, 5), s.Radius(4),
+		s.Background(bg),
+		s.BorderWidth(1), s.BorderColor(border),
+		s.NoShrink(true),
+	).Children(func() {
+		ui.Text(b.Label).Style(s.FontSize(10), s.FontWeight(s.Medium), s.TextColor(txt), s.NoWrap(true), styleTabular)
+	})
+}
+
 var (
 	speedOptions        = []string{"0.25×", "0.5×", "1×", "1.25×", "1.5×", "2×", "4×"}
 	rotationOptions     = []string{"保持原方向", "顺时针 90°", "180°", "逆时针 90°"}
 	rotationModeOptions = []string{"自动（优先快速）", "真旋转（兼容所有播放器）"}
 	splitOptions        = []string{"按段数等分", "按每段时长", "按时间点"}
-	compModeOptions = []string{
+	compModeOptions     = []string{
 		"自动档 · 高画质",
 		"自动档 · 均衡",
 		"自动档 · 体积优先",
@@ -50,6 +72,15 @@ func (a *AppState) renderEditInspector() {
 						ui.Text(func() string {
 							return fmt.Sprintf("%d", len(a.Segments.Get()))
 						}).Style(styleMutedSmall, styleTabular)
+						ui.Show(func() bool { return HasRotationMismatch(a.Segments.Get()) }, func() {
+							ui.Box().Style(
+								s.Padding(1, 6), s.Radius(999),
+								s.Background(colorBadgeAmberBg),
+								s.BorderWidth(1), s.BorderColor(colorBadgeAmberBorder),
+							).Children(func() {
+								ui.Text("旋转不一致").Style(s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(colorBadgeAmberText), s.NoWrap(true))
+							})
+						})
 					})
 					ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
 						copyHovered := ui.NewSignal(false)
@@ -137,29 +168,65 @@ func (a *AppState) renderEditInspector() {
 							})
 						})
 
+						row.Element().Tooltip(func() string {
+							segs := a.Segments.Get()
+							return FormatSegmentTooltip(seg, a.VideoInfo.Get(), HasRotationMismatch(segs))
+						})
+
 						ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 							ui.Box().Style(
-								s.Width(3), s.Height(26), s.Radius(999),
+								s.Width(3), s.Height(38), s.Radius(999),
 								s.Background(s.Palette.Border),
 								s.When(row.Selected, s.Background(s.Palette.Accent)),
 							)
-							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-								ui.Text(seg.Name).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.SingleLine(true))
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+								ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(6)).Children(func() {
+									ui.Text(seg.Name).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MinWidth(0))
+									ui.Text(fmt.Sprintf("%.1f s", seg.OutputDuration())).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted), s.NoWrap(true), styleTabular)
+								})
 								ui.Text(fmt.Sprintf("%s – %s", media.FormatShortTime(seg.Start), media.FormatShortTime(seg.End))).
 									Style(styleMutedSmall, s.SingleLine(true), styleTabular)
+
+								ui.Dynamic(func() {
+									info := a.VideoInfo.Get()
+									rotMismatch := HasRotationMismatch(a.Segments.Get())
+									badges := BuildSegmentBadges(seg, info, rotMismatch)
+									ui.Row().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center), s.Overflow(s.Clip)).Children(func() {
+										if len(badges) == 0 {
+											txt := "原画面"
+											if info != nil && info.Width > 0 && info.Height > 0 {
+												txt = fmt.Sprintf("原画面 %d×%d", info.Width, info.Height)
+											}
+											ui.Text(txt).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), styleTabular)
+											return
+										}
+										maxShow := 3
+										if len(badges) <= 4 {
+											maxShow = len(badges)
+										}
+										for _, b := range badges[:maxShow] {
+											renderSegmentListBadge(b)
+										}
+										if hidden := len(badges) - maxShow; hidden > 0 {
+											ui.Box().Style(
+												s.Padding(1, 5), s.Radius(4),
+												s.Background(colorBadgeMutedBg),
+												s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+												s.NoShrink(true),
+											).Children(func() {
+												ui.Text(fmt.Sprintf("+%d", hidden)).Style(s.FontSize(10), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted), s.NoWrap(true), styleTabular)
+											})
+										}
+									})
+								})
 							})
-							durText := fmt.Sprintf("%.1f s", seg.OutputDuration())
-							if math.Abs(seg.Speed-1) > 1e-6 {
-								durText += " · " + speedLabel(seg.Speed)
-							}
-							ui.Text(durText).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted), s.NoWrap(true), styleTabular)
 						})
 					}).Select(a.SelectedID).
 						SelectionColor(colorRowActive).
 						SelectionTextColor(s.Palette.Text).
-						RowHeight(42).
+						RowHeight(62).
 						RowStyle(styleSegmentRow).
-						Style(s.Width(s.Fill), s.MaxHeight(184), s.MinHeight(0), s.Gap(3)).
+						Style(s.Width(s.Fill), s.MaxHeight(248), s.MinHeight(0), s.Gap(3)).
 						OnChange(func() { a.SelectSegment(a.SelectedID.Peek()) })
 				}, func() {
 					ui.Text("打开视频后自动生成片段").Style(styleMutedSmall, s.Padding(6, 0))
@@ -219,7 +286,7 @@ func (a *AppState) renderEditInspector() {
 								if info == nil || !ok || seg.Crop.IsFull() {
 									return "完整画面"
 								}
-								w, h := media.EffectiveCropSize(seg.Crop, *info)
+								w, h := EffectiveOutputSize(seg.Crop, info, seg.Rotation)
 								return fmt.Sprintf("%d × %d", w, h)
 							}).Style(s.FontSize(12), styleTabular)
 							kubaiLine(kline.ChevronRight(), 12, withLineHovered(cropEntryHovered), withLineColor(s.Palette.TextMuted))
@@ -530,7 +597,7 @@ func (a *AppState) renderCropInspector() {
 						if info == nil || !ok {
 							return "—"
 						}
-						w, h := media.EffectiveCropSize(seg.Crop, *info)
+						w, h := EffectiveOutputSize(seg.Crop, info, seg.Rotation)
 						return fmt.Sprintf("%d × %d", w, h)
 					}).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent), styleTabular)
 				})
