@@ -13,9 +13,10 @@ import (
 )
 
 var (
-	speedOptions    = []string{"0.25×", "0.5×", "1×", "1.25×", "1.5×", "2×", "4×"}
-	rotationOptions = []string{"保持原方向", "顺时针 90°", "180°", "逆时针 90°"}
-	splitOptions    = []string{"按段数等分", "按每段时长", "按时间点"}
+	speedOptions        = []string{"0.25×", "0.5×", "1×", "1.25×", "1.5×", "2×", "4×"}
+	rotationOptions     = []string{"保持原方向", "顺时针 90°", "180°", "逆时针 90°"}
+	rotationModeOptions = []string{"自动（优先快速）", "真旋转（兼容所有播放器）"}
+	splitOptions        = []string{"按段数等分", "按每段时长", "按时间点"}
 	compModeOptions = []string{
 		"自动档 · 高画质",
 		"自动档 · 均衡",
@@ -231,6 +232,23 @@ func (a *AppState) renderEditInspector() {
 						Disabled(func() bool { return !hasVideo() }).
 						Style(s.Width(138)).
 						OnChange(a.ApplySegmentSettings)
+				})
+
+				ui.Show(func() bool {
+					seg, _, ok := a.SelectedSegmentTracked()
+					return ok && seg.Rotation != 0
+				}, func() {
+					ui.Row().Style(styleSettingRow).Children(func() {
+						ui.Text("旋转方式").Style(s.FontSize(12))
+						ui.Select(a.RotationMode, rotationModeOptions).Label("旋转方式").
+							Tooltip("自动（优先快速）：纯旋转且 MP4/MOV 时仅修改显示方向元数据，不重编码秒出；真旋转：重编码像素，兼容所有播放器").
+							Disabled(func() bool { return !hasVideo() }).
+							Style(s.Width(138)).
+							OnChange(a.OnRotationModeChanged)
+					})
+					ui.Show(func() bool { return a.RotationHintTracked() != "" }, func() {
+						ui.Text(a.RotationHintTracked).Style(styleMutedSmall)
+					})
 				})
 
 				ui.Row().Style(styleSettingRow).Children(func() {
@@ -526,6 +544,22 @@ func (a *AppState) renderCropInspector() {
 						Disabled(func() bool { return !hasVideo() }).
 						Style(s.Width(138)).
 						OnChange(a.ApplySegmentSettings)
+				})
+				ui.Show(func() bool {
+					seg, _, ok := a.SelectedSegmentTracked()
+					return ok && seg.Rotation != 0
+				}, func() {
+					ui.Row().Style(styleSettingRow).Children(func() {
+						ui.Text("旋转方式").Style(s.FontSize(12))
+						ui.Select(a.RotationMode, rotationModeOptions).Label("旋转方式").
+							Tooltip("自动（优先快速）：纯旋转且 MP4/MOV 时仅修改显示方向元数据，不重编码秒出；真旋转：重编码像素，兼容所有播放器").
+							Disabled(func() bool { return !hasVideo() }).
+							Style(s.Width(138)).
+							OnChange(a.OnRotationModeChanged)
+					})
+					ui.Show(func() bool { return a.RotationHintTracked() != "" }, func() {
+						ui.Text(a.RotationHintTracked).Style(styleMutedSmall)
+					})
 				})
 				ui.Row().Style(styleSettingRow).Children(func() {
 					ui.Text("水平镜像").Style(s.FontSize(12))

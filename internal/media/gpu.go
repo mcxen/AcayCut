@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -19,16 +20,18 @@ const (
 	GPUVideoToolbox GPUBackend = "videotoolbox"
 	GPUNVENC        GPUBackend = "nvenc"
 	GPUQSV          GPUBackend = "qsv"
+	GPUVAAPI        GPUBackend = "vaapi"
 	GPUAMF          GPUBackend = "amf"
 	GPUMF           GPUBackend = "mf"
 )
 
 type GPUInfo struct {
-	Backend     GPUBackend
-	Name        string
-	HWAccel     string
-	H264Encoder string
-	HEVCEncoder string
+	Backend         GPUBackend
+	Name            string
+	HWAccel         string
+	H264Encoder     string
+	HEVCEncoder     string
+	TransposeFilter string
 }
 
 func (g GPUInfo) Available() bool {
@@ -50,7 +53,7 @@ func (g GPUInfo) ParallelEncodes() int {
 		return 4
 	case GPUNVENC:
 		return 3
-	case GPUQSV, GPUAMF, GPUMF:
+	case GPUQSV, GPUVAAPI, GPUAMF, GPUMF:
 		return 2
 	default:
 		n := runtime.NumCPU() / 2
@@ -79,11 +82,12 @@ func (g GPUInfo) Summary() string {
 }
 
 type gpuCandidate struct {
-	backend GPUBackend
-	name    string
-	hwaccel string
-	h264    string
-	hevc    string
+	backend         GPUBackend
+	name            string
+	hwaccel         string
+	h264            string
+	hevc            string
+	transposeFilter string
 }
 
 var (
@@ -128,6 +132,7 @@ func probeGPU(ctx context.Context) GPUInfo {
 		return GPUInfo{Backend: GPUNone, Name: "CPU"}
 	}
 	hwOut, _ := runStdout(ctx, ffmpeg, "-hide_banner", "-hwaccels")
+	filtersOut, _ := runStdout(ctx, ffmpeg, "-hide_banner", "-filters")
 
 	hasEncoder := func(name string) bool {
 		return name != "" && strings.Contains(encOut, " "+name+" ")
@@ -140,6 +145,13 @@ func probeGPU(ctx context.Context) GPUInfo {
 		}
 		return false
 	}
+	hasFilter := func(name string) bool {
+		if name == "" || filtersOut == "" {
+			return false
+		}
+		re := regexp.MustCompile(`(?m)^\s*[A-Z.]{2,3}\s+` + regexp.QuoteMeta(name) + `\b`)
+		return re.MatchString(filtersOut)
+	}
 
 	var candidates []gpuCandidate
 	switch runtime.GOOS {
@@ -149,15 +161,16 @@ func probeGPU(ctx context.Context) GPUInfo {
 		}
 	case "windows":
 		candidates = []gpuCandidate{
-			{backend: GPUNVENC, name: "NVIDIA NVENC", hwaccel: "d3d11va", h264: "h264_nvenc", hevc: "hevc_nvenc"},
-			{backend: GPUQSV, name: "Intel QSV", hwaccel: "d3d11va", h264: "h264_qsv", hevc: "hevc_qsv"},
+			{backend: GPUNVENC, name: "NVIDIA NVENC", hwaccel: "d3d11va", h264: "h264_nvenc", hevc: "hevc_nvenc", transposeFilter: "transpose_cuda"},
+			{backend: GPUQSV, name: "Intel QSV", hwaccel: "d3d11va", h264: "h264_qsv", hevc: "hevc_qsv", transposeFilter: "vpp_qsv"},
 			{backend: GPUAMF, name: "AMD AMF", hwaccel: "d3d11va", h264: "h264_amf", hevc: "hevc_amf"},
 			{backend: GPUMF, name: "Media Foundation", hwaccel: "d3d11va", h264: "h264_mf", hevc: "hevc_mf"},
 		}
 	default:
 		candidates = []gpuCandidate{
-			{backend: GPUNVENC, name: "NVIDIA NVENC", hwaccel: "cuda", h264: "h264_nvenc", hevc: "hevc_nvenc"},
-			{backend: GPUQSV, name: "Intel QSV", hwaccel: "qsv", h264: "h264_qsv", hevc: "hevc_qsv"},
+			{backend: GPUNVENC, name: "NVIDIA NVENC", hwaccel: "cuda", h264: "h264_nvenc", hevc: "hevc_nvenc", transposeFilter: "transpose_cuda"},
+			{backend: GPUQSV, name: "Intel QSV", hwaccel: "qsv", h264: "h264_qsv", hevc: "hevc_qsv", transposeFilter: "vpp_qsv"},
+			{backend: GPUVAAPI, name: "VAAPI", hwaccel: "vaapi", h264: "h264_vaapi", hevc: "hevc_vaapi", transposeFilter: "transpose_vaapi"},
 		}
 	}
 
@@ -186,10 +199,28 @@ func probeGPU(ctx context.Context) GPUInfo {
 		if hasHWAccel(cand.hwaccel) {
 			hw = cand.hwaccel
 		}
+		tf := ""
+		if cand.transposeFilter != "" && hasFilter(cand.transposeFilter) {
+			switch cand.transposeFilter {
+			case "transpose_cuda":
+				if hasHWAccel("cuda") {
+					tf = cand.transposeFilter
+				}
+			case "vpp_qsv":
+				if hasHWAccel("qsv") {
+					tf = cand.transposeFilter
+				}
+			case "transpose_vaapi":
+				if hasHWAccel("vaapi") {
+					tf = cand.transposeFilter
+				}
+			}
+		}
 		info := GPUInfo{
-			Backend: cand.backend,
-			Name:    cand.name,
-			HWAccel: hw,
+			Backend:         cand.backend,
+			Name:            cand.name,
+			HWAccel:         hw,
+			TransposeFilter: tf,
 		}
 		if h264OK {
 			info.H264Encoder = cand.h264
@@ -244,6 +275,13 @@ func GPUPrefersBitrateCap(info VideoInfo, opts ExportOptions, gpu GPUInfo) bool 
 func estimatedQualityBitrateKbps(info VideoInfo, opts ExportOptions, hevc bool) float64 {
 	w := float64(info.Width)
 	h := float64(info.Height)
+	if !opts.Segment.Crop.IsFull() {
+		cw, ch := EffectiveCropSize(opts.Segment.Crop, info)
+		if cw > 0 && ch > 0 {
+			w = float64(cw)
+			h = float64(ch)
+		}
+	}
 	if w <= 0 || h <= 0 {
 		return 0
 	}
@@ -294,7 +332,37 @@ func cappedBitrate(targetKbps float64, maxVideoBitrateKbps *float64) (brKbps, ma
 	return br, maxRate
 }
 
+// HardwareTransposeFilter returns the FFmpeg hardware decode acceleration, surface output format,
+// and filter expression for a zero-copy GPU rotation of netCW degrees (90/180/270).
+func HardwareTransposeFilter(backend GPUBackend, filterName string, netCW int) (hwAccel, hwFormat, filterExpr string, ok bool) {
+	dir := ""
+	switch NormalizeRotationCW(netCW) {
+	case 90:
+		dir = "clock"
+	case 180:
+		dir = "reversal"
+	case 270:
+		dir = "cclock"
+	default:
+		return "", "", "", false
+	}
+	switch {
+	case backend == GPUNVENC && filterName == "transpose_cuda":
+		return "cuda", "cuda", "transpose_cuda=dir=" + dir, true
+	case backend == GPUVAAPI && filterName == "transpose_vaapi":
+		return "vaapi", "vaapi", "transpose_vaapi=dir=" + dir, true
+	case backend == GPUQSV && filterName == "vpp_qsv":
+		return "qsv", "qsv", "vpp_qsv=transpose=" + dir, true
+	default:
+		return "", "", "", false
+	}
+}
+
 func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, videoBitrateKbps *float64, maxVideoBitrateKbps *float64) []string {
+	return gpuEncodeArgsWithHWFrames(false, backend, hwEncoder, preset, quality, videoBitrateKbps, maxVideoBitrateKbps)
+}
+
+func gpuEncodeArgsWithHWFrames(hwFrames bool, backend GPUBackend, hwEncoder, preset string, quality int, videoBitrateKbps *float64, maxVideoBitrateKbps *float64) []string {
 	crf := quality
 	if crf < 1 {
 		crf = 1
@@ -307,7 +375,10 @@ func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, vi
 
 	switch backend {
 	case GPUVideoToolbox:
-		args = append(args, "-pix_fmt", "yuv420p", "-allow_sw", "1", "-realtime", "0")
+		if !hwFrames {
+			args = append(args, "-pix_fmt", "yuv420p")
+		}
+		args = append(args, "-allow_sw", "1", "-realtime", "0")
 		if preset != "slow" {
 			args = append(args, "-prio_speed", "1")
 		}
@@ -337,7 +408,11 @@ func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, vi
 		case "slow":
 			nvPreset = "p5"
 		}
-		args = append(args, "-preset", nvPreset, "-multipass", "disabled", "-pix_fmt", "yuv420p", "-rc", "vbr")
+		args = append(args, "-preset", nvPreset, "-multipass", "disabled")
+		if !hwFrames {
+			args = append(args, "-pix_fmt", "yuv420p")
+		}
+		args = append(args, "-rc", "vbr")
 		if preset != "fast" {
 			args = append(args, "-spatial-aq", "1")
 		}
@@ -369,7 +444,10 @@ func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, vi
 		if preset == "slow" {
 			qsvPreset = "medium"
 		}
-		args = append(args, "-preset", qsvPreset, "-pix_fmt", "nv12")
+		args = append(args, "-preset", qsvPreset)
+		if !hwFrames {
+			args = append(args, "-pix_fmt", "nv12")
+		}
 		if videoBitrateKbps != nil {
 			br, maxRate := cappedBitrate(*videoBitrateKbps, maxVideoBitrateKbps)
 			args = append(args,
@@ -381,12 +459,27 @@ func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, vi
 			args = append(args, "-global_quality", strconv.Itoa(crf))
 		}
 
+	case GPUVAAPI:
+		if videoBitrateKbps != nil {
+			br, maxRate := cappedBitrate(*videoBitrateKbps, maxVideoBitrateKbps)
+			args = append(args,
+				"-b:v", fmt.Sprintf("%.0fk", br),
+				"-maxrate", fmt.Sprintf("%.0fk", maxRate),
+				"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, maxRate*2)),
+			)
+		} else {
+			args = append(args, "-rc_mode", "CQP", "-qp", strconv.Itoa(crf))
+		}
+
 	case GPUAMF:
 		amfQual := "speed"
 		if preset == "slow" {
 			amfQual = "balanced"
 		}
-		args = append(args, "-quality", amfQual, "-pix_fmt", "yuv420p")
+		args = append(args, "-quality", amfQual)
+		if !hwFrames {
+			args = append(args, "-pix_fmt", "yuv420p")
+		}
 		if videoBitrateKbps != nil {
 			br, maxRate := cappedBitrate(*videoBitrateKbps, maxVideoBitrateKbps)
 			args = append(args,
@@ -401,7 +494,9 @@ func gpuEncodeArgs(backend GPUBackend, hwEncoder, preset string, quality int, vi
 		}
 
 	case GPUMF:
-		args = append(args, "-pix_fmt", "nv12")
+		if !hwFrames {
+			args = append(args, "-pix_fmt", "nv12")
+		}
 		if videoBitrateKbps != nil {
 			br, _ := cappedBitrate(*videoBitrateKbps, maxVideoBitrateKbps)
 			args = append(args, "-b:v", fmt.Sprintf("%.0fk", br))

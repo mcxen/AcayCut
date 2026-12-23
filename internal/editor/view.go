@@ -533,35 +533,22 @@ func (a *AppState) renderFooter() {
 				}, func() {
 					ui.Select(a.ExportMode, exportModeOptions).Label("导出方式").
 						Disabled(func() bool { return !hasVideo() }).
-						Style(s.Width(104))
+						Style(s.Width(104)).
+						OnChange(a.OnExportSettingsChanged)
 
 					ui.Select(a.ExportLayout, exportLayoutOptions).Label("导出结构").
 						Disabled(func() bool { return !hasVideo() }).
-						Style(s.Width(104))
+						Style(s.Width(104)).
+						OnChange(a.OnExportSettingsChanged)
 
 					ui.Select(a.ExportFormat, containerOptions).Label("输出格式").
 						Disabled(func() bool { return !hasVideo() }).
-						Style(s.Width(80))
+						Style(s.Width(80)).
+						OnChange(a.OnExportSettingsChanged)
 
 					ui.Select(a.ExportQuality, exportQualityOptions).Label("导出画质").
 						Disabled(func() bool {
-							if !hasVideo() || a.ExportMode.Get() == "快速复制" {
-								return true
-							}
-							segs := a.EffectiveExportSegmentsTracked()
-							if len(segs) > 0 {
-								allCropped := true
-								for _, seg := range segs {
-									if seg.Crop.IsFull() {
-										allCropped = false
-										break
-									}
-								}
-								if allCropped {
-									return true
-								}
-							}
-							return false
+							return !hasVideo() || a.ExportMode.Get() == "快速复制"
 						}).
 						Style(s.Width(96))
 

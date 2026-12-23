@@ -46,6 +46,7 @@ type ExportOptions struct {
 	CopyAudio             bool
 	PreserveSubtitles     bool
 	FastCopy              bool
+	RotationMode          RotationMode
 	UseGPU                bool
 	GPU                   GPUInfo
 	OutputWidth           int
@@ -622,16 +623,26 @@ func Export(ctx context.Context, opts ExportOptions) error {
 	seg := opts.Segment
 	info := opts.Info
 
+	rotDecision := EvaluateRotation(info, seg, format, opts)
+
 	if opts.FastCopy {
-		rotCCW := 0
-		if CanLosslessRotate(info, seg, format, opts) {
-			rotCCW = ccwDisplayRotation(seg.Rotation)
+		if rotDecision.Path == RotationPathMetadata {
+			return exportLosslessCopy(ctx, ffmpeg, format, opts, true, rotDecision.DisplayRotationCCW)
 		}
-		return exportLosslessCopy(ctx, ffmpeg, format, opts, rotCCW)
+		if seg.Rotation != 0 {
+			return errors.New(rotDecision.Reason)
+		}
+		return exportLosslessCopy(ctx, ffmpeg, format, opts, false, 0)
 	}
 
-	if CanLosslessRotate(info, seg, format, opts) && seg.Start <= 0.02 {
-		if err := exportLosslessCopy(ctx, ffmpeg, format, opts, ccwDisplayRotation(seg.Rotation)); err == nil {
+	tryMetadataRotate := rotDecision.Path == RotationPathMetadata
+	if !tryMetadataRotate && rotDecision.ReasonCode == "precise_trim_start" {
+		if _, hasAt, _, _, kfErr := FindNextKeyframe(ctx, opts.Input, seg.Start, 3.0); kfErr == nil && hasAt {
+			tryMetadataRotate = true
+		}
+	}
+	if tryMetadataRotate {
+		if err := exportLosslessCopy(ctx, ffmpeg, format, opts, true, rotDecision.DisplayRotationCCW); err == nil {
 			return nil
 		} else if ctx.Err() != nil {
 			return err
@@ -709,126 +720,32 @@ func Export(ctx context.Context, opts ExportOptions) error {
 		hwEncoder = opts.GPU.EncoderFor(encoder)
 	}
 
-	subMapArgs, subCodecArgs := buildSubtitleExportArgs(info, format, opts.PreserveSubtitles)
-	preserveChapters := seg.Start <= 0.05 && seg.End >= info.Duration-0.05
+	netRotCW := ComposeRotationCW(info.DisplayRotation, seg.Rotation)
+	canUseHWTranspose := false
+	if hwEncoder != "" && !info.IsHDR() && netRotCW != 0 && isPureRotationFilterChain(filters, netRotCW) {
+		if _, _, _, ok := HardwareTransposeFilter(opts.GPU.Backend, opts.GPU.TransposeFilter, netRotCW); ok {
+			canUseHWTranspose = true
+		}
+	}
 
-	buildExportArgs := func(useHW bool, pass int, inputPath, destPath string) []string {
-		args := []string{"-hide_banner", "-nostdin", "-y", "-ignore_unknown", "-threads", "0"}
-		if useHW && opts.GPU.HWAccel != "" && !info.IsHDR() {
-			args = append(args, "-hwaccel", opts.GPU.HWAccel)
-		}
-		args = append(args,
-			"-ss", numStr(seg.Start),
-			"-i", inputPath,
-			"-t", numStr(outputDuration),
-			"-map", "0:v:0",
-		)
-		if pass != 1 {
-			if opts.IncludeAudio {
-				args = append(args, "-map", "0:a?")
-			}
-			args = append(args, subMapArgs...)
-		}
-		if len(filters) > 0 {
-			args = append(args, "-filter_threads", "0", "-vf", strings.Join(filters, ","))
-		}
-		if opts.MaxFPS > 0 {
-			args = append(args, "-fpsmax", numStr(opts.MaxFPS))
-		}
-		activeEncoder := encoder
-		if useHW && hwEncoder != "" {
-			activeEncoder = hwEncoder
-			gpuBitrate := opts.VideoBitrateKbps
-			gpuMaxBitrate := opts.MaxVideoBitrateKbps
-			if gpuBitrate == nil && gpuMaxBitrate != nil && GPUPrefersBitrateCap(info, opts, opts.GPU) {
-				gpuBitrate = gpuMaxBitrate
-			}
-			args = append(args, gpuEncodeArgs(opts.GPU.Backend, hwEncoder, preset, opts.Quality, gpuBitrate, gpuMaxBitrate)...)
-		} else {
-			args = append(args, "-c:v", encoder, "-preset", preset, "-pix_fmt", "yuv420p")
-			if tune := normalizeTuneForEncoder(encoder, opts.Tune); tune != "" {
-				args = append(args, "-tune", tune)
-			}
-			if opts.VideoBitrateKbps != nil {
-				br, maxRate := cappedBitrate(*opts.VideoBitrateKbps, opts.MaxVideoBitrateKbps)
-				args = append(args,
-					"-b:v", fmt.Sprintf("%.0fk", br),
-					"-maxrate", fmt.Sprintf("%.0fk", maxRate),
-					"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, maxRate*2)),
-				)
-			} else {
-				q := opts.Quality
-				if q < 1 {
-					q = 1
-				}
-				if q > 51 {
-					q = 51
-				}
-				args = append(args, "-crf", strconv.Itoa(q))
-				if opts.MaxVideoBitrateKbps != nil {
-					capRate := math.Max(64, math.Floor(*opts.MaxVideoBitrateKbps))
-					args = append(args,
-						"-maxrate", fmt.Sprintf("%.0fk", capRate),
-						"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, capRate*2)),
-					)
-				}
-			}
-			args = append(args, buildTwoPassArgs(encoder, pass, opts.DisableTurboFirstPass)...)
-		}
-		if info.IsHDR() {
-			args = append(args, "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv")
-		} else {
-			args = append(args, sdrColorTagArgs(info)...)
-		}
+	buildExportArgs := func(useHW, useHWTranspose bool, pass int, inputPath, destPath string) []string {
+		return buildReencodeArgs(info, seg, format, opts, filters, encoder, preset, hwEncoder, useHW, useHWTranspose, pass, inputPath, destPath)
+	}
 
-		if pass == 1 {
-			args = append(args, "-an", "-sn", "-f", "null", "-progress", "pipe:1", os.DevNull)
-			return args
+	if hwEncoder != "" && canUseHWTranspose {
+		if err := runProgress(ctx, ffmpeg, buildExportArgs(true, true, 0, opts.Input, opts.Destination), outputDuration, opts.Progress); err == nil {
+			return nil
+		} else if ctx.Err() != nil {
+			return err
 		}
-
-		var audioFilters []string
-		if opts.IncludeAudio && !opts.CopyAudio && math.Abs(seg.Speed-1) > 1e-6 {
-			sp := seg.Speed
-			for sp > 2 {
-				audioFilters = append(audioFilters, "atempo=2")
-				sp /= 2
-			}
-			for sp < 0.5 {
-				audioFilters = append(audioFilters, "atempo=0.5")
-				sp /= 0.5
-			}
-			audioFilters = append(audioFilters, "atempo="+numStr(sp))
+		_ = os.Remove(opts.Destination)
+		if opts.Progress != nil {
+			opts.Progress(0)
 		}
-		if opts.IncludeAudio && !opts.CopyAudio && math.Abs(seg.Volume-1) > 1e-6 {
-			audioFilters = append(audioFilters, "volume="+numStr(seg.Volume))
-		}
-		if opts.IncludeAudio && !opts.CopyAudio && seg.FadeIn > 0 {
-			audioFilters = append(audioFilters, fmt.Sprintf("afade=t=in:st=0:d=%s", numStr(seg.FadeIn)))
-		}
-		if opts.IncludeAudio && !opts.CopyAudio && seg.FadeOut > 0 {
-			audioFilters = append(audioFilters, fmt.Sprintf("afade=t=out:st=%s:d=%s", numStr(math.Max(0, outputDuration-seg.FadeOut)), numStr(seg.FadeOut)))
-		}
-		if opts.IncludeAudio {
-			args = append(args, buildAudioExportArgs(info, format, opts, audioFilters)...)
-		}
-		args = append(args, subCodecArgs...)
-		args = append(args, "-map_metadata", "0")
-		if preserveChapters {
-			args = append(args, "-map_chapters", "0")
-		}
-		args = append(args, "-max_muxing_queue_size", "4096")
-		if format == "mp4" || format == "mov" {
-			if isHEVCEncoder(activeEncoder) {
-				args = append(args, "-tag:v", "hvc1")
-			}
-			args = append(args, "-movflags", "+faststart+use_metadata_tags")
-		}
-		args = append(args, "-progress", "pipe:1", destPath)
-		return args
 	}
 
 	if hwEncoder != "" {
-		if err := runProgress(ctx, ffmpeg, buildExportArgs(true, 0, opts.Input, opts.Destination), outputDuration, opts.Progress); err == nil {
+		if err := runProgress(ctx, ffmpeg, buildExportArgs(true, false, 0, opts.Input, opts.Destination), outputDuration, opts.Progress); err == nil {
 			return nil
 		} else if ctx.Err() != nil {
 			return err
@@ -863,13 +780,178 @@ func Export(ctx context.Context, opts ExportOptions) error {
 				opts.Progress(0.30 + p*0.70)
 			}
 		}
-		if err := runProgressInDir(ctx, ffmpeg, passDir, buildExportArgs(false, 1, absIn, absOut), outputDuration, p1Prog); err != nil {
+		if err := runProgressInDir(ctx, ffmpeg, passDir, buildExportArgs(false, false, 1, absIn, absOut), outputDuration, p1Prog); err != nil {
 			return err
 		}
-		return runProgressInDir(ctx, ffmpeg, passDir, buildExportArgs(false, 2, absIn, absOut), outputDuration, p2Prog)
+		return runProgressInDir(ctx, ffmpeg, passDir, buildExportArgs(false, false, 2, absIn, absOut), outputDuration, p2Prog)
 	}
 
-	return runProgress(ctx, ffmpeg, buildExportArgs(false, 0, opts.Input, opts.Destination), outputDuration, opts.Progress)
+	return runProgress(ctx, ffmpeg, buildExportArgs(false, false, 0, opts.Input, opts.Destination), outputDuration, opts.Progress)
+}
+
+func isPureRotationFilterChain(filters []string, netRotCW int) bool {
+	if len(filters) != 1 {
+		return false
+	}
+	switch NormalizeRotationCW(netRotCW) {
+	case 90:
+		return filters[0] == "transpose=1"
+	case 180:
+		return filters[0] == "hflip,vflip"
+	case 270:
+		return filters[0] == "transpose=2"
+	default:
+		return false
+	}
+}
+
+func buildReencodeArgs(
+	info VideoInfo,
+	seg ClipSegment,
+	format string,
+	opts ExportOptions,
+	filters []string,
+	encoder, preset, hwEncoder string,
+	useHW, useHWTranspose bool,
+	pass int,
+	inputPath, destPath string,
+) []string {
+	outputDuration := seg.OutputDuration()
+	subMapArgs, subCodecArgs := buildSubtitleExportArgs(info, format, opts.PreserveSubtitles)
+	preserveChapters := seg.Start <= 0.05 && seg.End >= info.Duration-0.05
+	netRotCW := ComposeRotationCW(info.DisplayRotation, seg.Rotation)
+	handleRotationExplicitly := info.DisplayRotation != 0 || seg.Rotation != 0
+
+	args := []string{"-hide_banner", "-nostdin", "-y", "-ignore_unknown", "-threads", "0"}
+	if handleRotationExplicitly {
+		// Prevent FFmpeg autorotate + manual transpose double rotation and clear any inherited display matrix.
+		args = append(args, "-noautorotate", "-display_rotation:v:0", "0")
+	}
+
+	activeFilters := filters
+	usingHWFrames := false
+	if useHW && useHWTranspose && hwEncoder != "" && !info.IsHDR() {
+		if hwAccel, hwFmt, hwFilter, ok := HardwareTransposeFilter(opts.GPU.Backend, opts.GPU.TransposeFilter, netRotCW); ok {
+			args = append(args, "-hwaccel", hwAccel, "-hwaccel_output_format", hwFmt)
+			activeFilters = []string{hwFilter}
+			usingHWFrames = true
+		}
+	}
+	if !usingHWFrames && useHW && opts.GPU.HWAccel != "" && !info.IsHDR() {
+		args = append(args, "-hwaccel", opts.GPU.HWAccel)
+	}
+
+	args = append(args,
+		"-ss", numStr(seg.Start),
+		"-i", inputPath,
+		"-t", numStr(outputDuration),
+		"-map", "0:v:0",
+	)
+	if pass != 1 {
+		if opts.IncludeAudio {
+			args = append(args, "-map", "0:a?")
+		}
+		args = append(args, subMapArgs...)
+	}
+	if len(activeFilters) > 0 {
+		args = append(args, "-filter_threads", "0", "-vf", strings.Join(activeFilters, ","))
+	}
+	if opts.MaxFPS > 0 {
+		args = append(args, "-fpsmax", numStr(opts.MaxFPS))
+	}
+	activeEncoder := encoder
+	if useHW && hwEncoder != "" {
+		activeEncoder = hwEncoder
+		gpuBitrate := opts.VideoBitrateKbps
+		gpuMaxBitrate := opts.MaxVideoBitrateKbps
+		if gpuBitrate == nil && gpuMaxBitrate != nil && GPUPrefersBitrateCap(info, opts, opts.GPU) {
+			gpuBitrate = gpuMaxBitrate
+		}
+		args = append(args, gpuEncodeArgsWithHWFrames(usingHWFrames, opts.GPU.Backend, hwEncoder, preset, opts.Quality, gpuBitrate, gpuMaxBitrate)...)
+	} else {
+		args = append(args, "-c:v", encoder, "-preset", preset, "-pix_fmt", "yuv420p")
+		if tune := normalizeTuneForEncoder(encoder, opts.Tune); tune != "" {
+			args = append(args, "-tune", tune)
+		}
+		if opts.VideoBitrateKbps != nil {
+			br, maxRate := cappedBitrate(*opts.VideoBitrateKbps, opts.MaxVideoBitrateKbps)
+			args = append(args,
+				"-b:v", fmt.Sprintf("%.0fk", br),
+				"-maxrate", fmt.Sprintf("%.0fk", maxRate),
+				"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, maxRate*2)),
+			)
+		} else {
+			q := opts.Quality
+			if q < 1 {
+				q = 1
+			}
+			if q > 51 {
+				q = 51
+			}
+			args = append(args, "-crf", strconv.Itoa(q))
+			if opts.MaxVideoBitrateKbps != nil {
+				capRate := math.Max(64, math.Floor(*opts.MaxVideoBitrateKbps))
+				args = append(args,
+					"-maxrate", fmt.Sprintf("%.0fk", capRate),
+					"-bufsize", fmt.Sprintf("%.0fk", math.Max(128, capRate*2)),
+				)
+			}
+		}
+		args = append(args, buildTwoPassArgs(encoder, pass, opts.DisableTurboFirstPass)...)
+	}
+	if info.IsHDR() {
+		args = append(args, "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv")
+	} else {
+		args = append(args, sdrColorTagArgs(info)...)
+	}
+
+	if pass == 1 {
+		args = append(args, "-an", "-sn", "-f", "null", "-progress", "pipe:1", os.DevNull)
+		return args
+	}
+
+	var audioFilters []string
+	if opts.IncludeAudio && math.Abs(seg.Speed-1) > 1e-6 {
+		sp := seg.Speed
+		for sp > 2 {
+			audioFilters = append(audioFilters, "atempo=2")
+			sp /= 2
+		}
+		for sp < 0.5 {
+			audioFilters = append(audioFilters, "atempo=0.5")
+			sp /= 0.5
+		}
+		audioFilters = append(audioFilters, "atempo="+numStr(sp))
+	}
+	if opts.IncludeAudio && math.Abs(seg.Volume-1) > 1e-6 {
+		audioFilters = append(audioFilters, "volume="+numStr(seg.Volume))
+	}
+	if opts.IncludeAudio && seg.FadeIn > 0 {
+		audioFilters = append(audioFilters, fmt.Sprintf("afade=t=in:st=0:d=%s", numStr(seg.FadeIn)))
+	}
+	if opts.IncludeAudio && seg.FadeOut > 0 {
+		audioFilters = append(audioFilters, fmt.Sprintf("afade=t=out:st=%s:d=%s", numStr(math.Max(0, outputDuration-seg.FadeOut)), numStr(seg.FadeOut)))
+	}
+	if opts.IncludeAudio {
+		args = append(args, buildAudioExportArgs(info, format, opts, audioFilters)...)
+	}
+	args = append(args, subCodecArgs...)
+	args = append(args, "-map_metadata", "0")
+	if handleRotationExplicitly {
+		args = append(args, "-metadata:s:v:0", "rotate=")
+	}
+	if preserveChapters {
+		args = append(args, "-map_chapters", "0")
+	}
+	args = append(args, "-max_muxing_queue_size", "4096")
+	if format == "mp4" || format == "mov" {
+		if isHEVCEncoder(activeEncoder) {
+			args = append(args, "-tag:v", "hvc1")
+		}
+		args = append(args, "-movflags", "+faststart+use_metadata_tags")
+	}
+	args = append(args, "-progress", "pipe:1", destPath)
+	return args
 }
 
 func buildVideoFilters(info VideoInfo, seg ClipSegment, opts ExportOptions, deintFilter string) ([]string, error) {
@@ -888,20 +970,22 @@ func buildVideoFilters(info VideoInfo, seg ClipSegment, opts ExportOptions, dein
 		curSAR = 1
 	}
 	if cw > 0 && ch > 0 {
-		filters = append(filters, fmt.Sprintf("crop=%d:%d:%d:%d", cw, ch, cx, cy))
+		rx, ry, rw, rh := MapDisplayCropToRaw(info.DisplayRotation, info.Width, info.Height, cx, cy, cw, ch)
+		filters = append(filters, fmt.Sprintf("crop=%d:%d:%d:%d", rw, rh, rx, ry))
 		curW, curH = cw, ch
 	}
 	filters = append(filters, colorFilters(info)...)
 
-	switch seg.Rotation {
+	netRotCW := ComposeRotationCW(info.DisplayRotation, seg.Rotation)
+	switch netRotCW {
 	case 90:
 		filters = append(filters, "transpose=1")
-		curW, curH = curH, curW
-		curSAR = 1.0 / curSAR
 	case 180:
 		filters = append(filters, "hflip,vflip")
 	case 270:
 		filters = append(filters, "transpose=2")
+	}
+	if seg.Rotation == 90 || seg.Rotation == 270 {
 		curW, curH = curH, curW
 		curSAR = 1.0 / curSAR
 	}
@@ -977,7 +1061,7 @@ func buildTwoPassArgs(encoder string, pass int, disableTurbo bool) []string {
 func buildAudioExportArgs(info VideoInfo, format string, opts ExportOptions, audioFilters []string) []string {
 	baseRate := opts.AudioBitrateKbps
 	if baseRate <= 0 {
-		baseRate = 160
+		baseRate = 128
 	}
 	if baseRate < 64 {
 		baseRate = 64
@@ -1018,6 +1102,19 @@ func buildAudioExportArgs(info VideoInfo, format string, opts ExportOptions, aud
 	}
 
 	audioRate := baseRate
+	if opts.AudioBitrateKbps == 0 {
+		rec, _ := RecommendedAudioBitrateKbps(128, info.AudioChannels, allowDownmix)
+		audioRate = rec
+		if info.AudioBitrate != nil && *info.AudioBitrate > 0 && opts.AudioChannels == 0 {
+			srcKbps := int(math.Round(*info.AudioBitrate / 1000.0))
+			if srcKbps < 64 {
+				srcKbps = 64
+			}
+			if srcKbps < audioRate {
+				audioRate = srcKbps
+			}
+		}
+	}
 	maxAudioRate := 320
 	if info.AudioChannels > 2 && opts.AudioChannels == 0 {
 		maxAudioRate = 512
@@ -1025,7 +1122,10 @@ func buildAudioExportArgs(info VideoInfo, format string, opts ExportOptions, aud
 	if audioRate > maxAudioRate {
 		audioRate = maxAudioRate
 	}
-	canStreamCopyAudio := opts.CopyAudio || (len(audioFilters) == 0 && opts.AudioBitrateKbps == 0 && opts.AudioChannels == 0 && info.CanCopyAudio(format))
+	canStreamCopyAudio := len(audioFilters) == 0 &&
+		((opts.CopyAudio && info.CanCopyAudio(format)) ||
+			(opts.CopyAudio && info.AudioCodec == "" && len(info.AudioStreams) == 0) ||
+			(opts.AudioBitrateKbps == 0 && opts.AudioChannels == 0 && info.CanCopyAudio(format)))
 	var args []string
 	if !canStreamCopyAudio && len(audioFilters) > 0 {
 		args = append(args, "-af", strings.Join(audioFilters, ","))
@@ -2585,26 +2685,24 @@ func parseOptionalFloat(text string) *float64 {
 }
 
 func parseDisplayRotation(st ffprobeStream) int {
-	deg := 0.0
+	// FFmpeg Display Matrix side_data["rotation"] is counter-clockwise (e.g. -90 means 90° clockwise).
+	// Return clockwise display rotation in {0, 90, 180, 270} to match ClipSegment.Rotation.
 	for _, sd := range st.SideDataList {
 		if !strings.Contains(strings.ToLower(strVal(sd["side_data_type"])), "display matrix") {
 			continue
 		}
 		if v, ok := floatVal(sd["rotation"]); ok {
-			deg = v
-			break
+			return NormalizeRotationCW(-int(math.Round(v/90.0)) * 90)
 		}
 	}
-	if deg == 0 && st.Tags != nil {
-		if rot, ok := st.Tags["rotate"]; ok {
-			if v, err := strconv.ParseFloat(strings.TrimSpace(rot), 64); err == nil {
-				deg = v
-			}
+	// Legacy stream "rotate" tag (case-insensitive, e.g. MKV "ROTATE") uses clockwise degrees.
+	for k, rot := range st.Tags {
+		if !strings.EqualFold(strings.TrimSpace(k), "rotate") {
+			continue
 		}
-	}
-	norm := ((int(math.Round(deg/90.0))*90)%360 + 360) % 360
-	if norm == 90 || norm == 180 || norm == 270 {
-		return norm
+		if v, err := strconv.ParseFloat(strings.TrimSpace(rot), 64); err == nil {
+			return NormalizeRotationCW(int(math.Round(v/90.0)) * 90)
+		}
 	}
 	return 0
 }

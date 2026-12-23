@@ -189,6 +189,7 @@ type AppState struct {
 	EndTimeInput     *ui.Signal[string]
 	SpeedInput       *ui.Signal[string]
 	RotationInput    *ui.Signal[string]
+	RotationMode     *ui.Signal[string]
 	FadeInInput      *ui.Signal[string]
 	FadeOutInput     *ui.Signal[string]
 	MirrorInput      *ui.Signal[bool]
@@ -344,6 +345,7 @@ func NewAppState(win *mygo.Window) *AppState {
 		EndTimeInput:    ui.NewSignal("00:00:00.000"),
 		SpeedInput:      ui.NewSignal("1×"),
 		RotationInput:   ui.NewSignal("保持原方向"),
+		RotationMode:    ui.NewSignal("自动（优先快速）"),
 		FadeInInput:     ui.NewSignal("0"),
 		FadeOutInput:    ui.NewSignal("0"),
 		MirrorInput:     ui.NewSignal(false),
@@ -2084,22 +2086,121 @@ func (a *AppState) SetSelectedCrop(crop media.CropRect) {
 	}
 }
 
-func (a *AppState) ensureCompatibleExportMode() {
-	if a.ExportMode.Peek() != "快速复制" {
-		return
-	}
+func (a *AppState) OnRotationModeChanged() {
+	a.ensureCompatibleExportMode()
+}
+
+func (a *AppState) OnExportSettingsChanged() {
 	info := a.VideoInfo.Peek()
 	seg, _, ok := a.SelectedSegment()
 	if info == nil || !ok {
 		return
 	}
-	format := strings.ToLower(a.ExportFormat.Peek())
-	if format != "mov" && format != "mkv" {
-		format = "mp4"
+	if seg.Rotation != 0 || seg.HasCopyConflicts() {
+		a.ensureCompatibleExportMode()
 	}
-	if seg.HasCopyConflicts() && !media.CanLosslessRotate(*info, seg, format, media.ExportOptions{}) {
+}
+
+func (a *AppState) RotationHintTracked() string {
+	info := a.VideoInfo.Get()
+	seg, _, ok := a.SelectedSegmentTracked()
+	if info == nil || !ok || seg.Rotation == 0 {
+		return ""
+	}
+	format := "mp4"
+	if a.ExportFormat != nil {
+		f := strings.ToLower(a.ExportFormat.Get())
+		if f == "mov" || f == "mkv" {
+			format = f
+		}
+	}
+	fastCopy := true
+	if a.ExportMode != nil {
+		fastCopy = a.ExportMode.Get() == "快速复制"
+	}
+	rotMode := media.RotationModeAuto
+	if a.RotationMode != nil {
+		rotMode = parseRotationModeLabel(a.RotationMode.Get())
+	}
+	dec := media.EvaluateRotation(*info, seg, format, media.ExportOptions{
+		FastCopy:     fastCopy,
+		RotationMode: rotMode,
+	})
+	return dec.Reason
+}
+
+func describeSegmentCopyConflicts(seg media.ClipSegment) []string {
+	var edits []string
+	if !seg.Crop.IsFull() {
+		edits = append(edits, "画面裁剪")
+	}
+	if seg.Mirror {
+		edits = append(edits, "水平镜像")
+	}
+	if math.Abs(seg.Speed-1) > 1e-6 {
+		edits = append(edits, "变速")
+	}
+	if seg.FadeIn > 0 || seg.FadeOut > 0 {
+		edits = append(edits, "淡入淡出")
+	}
+	if math.Abs(seg.Volume-1) > 1e-6 {
+		edits = append(edits, "音量调整")
+	}
+	return edits
+}
+
+func (a *AppState) ensureCompatibleExportMode() {
+	info := a.VideoInfo.Peek()
+	seg, _, ok := a.SelectedSegment()
+	if info == nil || !ok {
+		return
+	}
+	format := "mp4"
+	if a.ExportFormat != nil {
+		f := strings.ToLower(a.ExportFormat.Peek())
+		if f == "mov" || f == "mkv" {
+			format = f
+		}
+	}
+	fastCopy := a.ExportMode != nil && a.ExportMode.Peek() == "快速复制"
+	rotMode := media.RotationModeAuto
+	if a.RotationMode != nil {
+		rotMode = parseRotationModeLabel(a.RotationMode.Peek())
+	}
+
+	if seg.Rotation != 0 {
+		dec := media.EvaluateRotation(*info, seg, format, media.ExportOptions{
+			FastCopy:     fastCopy,
+			RotationMode: rotMode,
+		})
+		if dec.Path == media.RotationPathMetadata {
+			a.StatusText.Set(dec.Reason + "。")
+			return
+		}
+		if fastCopy {
+			a.ExportMode.Set("精确导出")
+			switch dec.ReasonCode {
+			case "mkv_container":
+				a.StatusText.Set("MKV 容器不支持通用无损旋转标记，已切换为“精确导出”（真旋转重编码）；若需不重编码秒出，请将输出格式改为 MP4 或 MOV。")
+			case "user_compat":
+				a.StatusText.Set("已选择“真旋转（兼容所有播放器）”，导出方式已自动切换为“精确导出”。")
+			default:
+				a.StatusText.Set(dec.Reason + "，导出方式已自动切换为“精确导出”。")
+			}
+			return
+		}
+		a.StatusText.Set("当前旋转导出路径：" + dec.Reason + "。")
+		return
+	}
+
+	if fastCopy && seg.HasCopyConflicts() {
 		a.ExportMode.Set("精确导出")
-		a.StatusText.Set("已应用裁剪或画面/速度调整，导出方式已自动切换为“精确导出”。")
+		edits := describeSegmentCopyConflicts(seg)
+		if len(edits) > 0 {
+			a.StatusText.Set(fmt.Sprintf("已应用%s，导出方式已自动切换为“精确导出”。", strings.Join(edits, "、")))
+		} else {
+			a.StatusText.Set("当前片段需要重编码，导出方式已自动切换为“精确导出”。")
+		}
 	}
 }
 
@@ -2812,10 +2913,49 @@ func (a *AppState) ExportSegments() {
 	}
 	fastCopy := a.ExportMode.Peek() == "快速复制"
 	mergeOut := a.ExportLayout.Peek() == "合并导出"
-	if fastCopy {
+	rotMode := media.RotationModeAuto
+	if a.RotationMode != nil {
+		rotMode = parseRotationModeLabel(a.RotationMode.Peek())
+	}
+
+	mergeNeedsUniformReencode := false
+	if mergeOut && len(segs) > 1 {
+		firstNetRot := media.ComposeRotationCW(info.DisplayRotation, segs[0].Rotation)
 		for _, seg := range segs {
-			if seg.HasCopyConflicts() && !media.CanLosslessRotate(*info, seg, format, media.ExportOptions{}) {
-				a.StatusText.Set(fmt.Sprintf("%s 有画面裁剪、方向、速度或淡入淡出设置；请切换到“精确导出”。", seg.Name))
+			netRot := media.ComposeRotationCW(info.DisplayRotation, seg.Rotation)
+			if netRot != firstNetRot || len(describeSegmentCopyConflicts(seg)) > 0 || rotMode == media.RotationModeReencode {
+				mergeNeedsUniformReencode = true
+				break
+			}
+			if seg.Rotation != 0 {
+				dec := media.EvaluateRotation(*info, seg, format, media.ExportOptions{FastCopy: fastCopy, RotationMode: rotMode})
+				if dec.Path != media.RotationPathMetadata {
+					mergeNeedsUniformReencode = true
+					break
+				}
+			}
+		}
+	}
+
+	if fastCopy {
+		if mergeNeedsUniformReencode {
+			a.StatusText.Set("合并导出包含不同旋转方向或需重编码的片段；请切换到“精确导出”统一重编码后合并。")
+			return
+		}
+		for _, seg := range segs {
+			if seg.Rotation != 0 {
+				dec := media.EvaluateRotation(*info, seg, format, media.ExportOptions{FastCopy: true, RotationMode: rotMode})
+				if dec.Path != media.RotationPathMetadata {
+					if dec.ReasonCode == "mkv_container" {
+						a.StatusText.Set(fmt.Sprintf("%s：MKV 容器不支持快速元数据旋转；请将输出格式改为 MP4/MOV 以秒出无损旋转，或切换到“精确导出”进行真旋转重编码。", seg.Name))
+					} else {
+						a.StatusText.Set(fmt.Sprintf("%s：%s；请切换到“精确导出”。", seg.Name, dec.Reason))
+					}
+					return
+				}
+			} else if seg.HasCopyConflicts() {
+				edits := describeSegmentCopyConflicts(seg)
+				a.StatusText.Set(fmt.Sprintf("%s 已应用%s，无法走快速复制；请切换到“精确导出”。", seg.Name, strings.Join(edits, "、")))
 				return
 			}
 		}
@@ -2825,13 +2965,7 @@ func (a *AppState) ExportSegments() {
 	if outDir == "" {
 		outDir = filepath.Dir(path)
 	}
-	quality := 23
-	switch a.ExportQuality.Peek() {
-	case "高画质":
-		quality = 18
-	case "更小体积":
-		quality = 28
-	}
+	qualityTier := a.ExportQuality.Peek()
 
 	a.StopPlayback()
 	taskTitle := "导出片段"
@@ -2919,7 +3053,18 @@ func (a *AppState) ExportSegments() {
 		jobCtx, cancelJobs := context.WithCancel(ctx)
 		defer cancelJobs()
 
+		type segExportSummary struct {
+			outPath    string
+			outBytes   int64
+			estBytes   int64
+			retried    bool
+			cropped    bool
+			rot        media.RotationDecision
+			usedMeta   bool
+		}
+
 		progressPerSeg := make([]float64, total)
+		summaries := make([]segExportSummary, total)
 		var progMu sync.Mutex
 		var doneCount int64
 		var firstErr error
@@ -2950,40 +3095,73 @@ func (a *AppState) ExportSegments() {
 				if mergeOut {
 					displayTarget = mergedOutPath
 				}
+
+				effRotMode := rotMode
+				if mergeNeedsUniformReencode && seg.Rotation != 0 {
+					effRotMode = media.RotationModeReencode
+				}
+				plan := media.BuildEditExportPlan(infoCopy, seg, format, qualityTier, effRotMode, fastCopy, useGPU, gpuInfo)
+				usedMetaRotate := plan.Rotation.Path == media.RotationPathMetadata
+
+				modeTag := ""
+				switch {
+				case usedMetaRotate:
+					modeTag = " · 快速元数据旋转"
+				case plan.Rotation.Path == media.RotationPathReencode:
+					modeTag = " · 真旋转重编码"
+				case !seg.Crop.IsFull():
+					modeTag = " · 画面裁剪"
+				}
+				liveReason := ""
+				if plan.Rotation.Path == media.RotationPathReencode {
+					liveReason = plan.Rotation.Reason
+				} else if usedMetaRotate {
+					liveReason = plan.Rotation.Reason
+				}
+
 				a.post(func() {
 					done := int(atomic.LoadInt64(&doneCount))
-					a.exportTitle.Set(fmt.Sprintf("正在导出 %d / %d · %s", min(done+1, total), total, seg.Name))
+					a.exportTitle.Set(fmt.Sprintf("正在导出 %d / %d · %s%s", min(done+1, total), total, seg.Name, modeTag))
 					a.exportTarget.Set(displayTarget)
+					if liveReason != "" {
+						a.StatusText.Set(liveReason + "…")
+					}
 				})
-				var videoBitrateKbps *float64
-				if !seg.Crop.IsFull() {
-					videoBitrateKbps = media.SourceVideoBitrateKbps(infoCopy)
+
+				updateProg := func(p float64) {
+					progMu.Lock()
+					progressPerSeg[idx] = p
+					sum := 0.0
+					for _, v := range progressPerSeg {
+						sum += v
+					}
+					overall := (sum / float64(total)) * partWeight
+					progMu.Unlock()
+					a.post(func() { a.ExportProgress.Set(overall) })
 				}
-				err := media.Export(jobCtx, media.ExportOptions{
+
+				exportOpts := media.ExportOptions{
 					Input:             path,
 					Destination:       partialPath,
 					Info:              infoCopy,
 					Segment:           seg,
-					Quality:           quality,
+					Quality:           plan.Quality,
 					Format:            format,
-					VideoBitrateKbps:  videoBitrateKbps,
 					IncludeAudio:      true,
+					CopyAudio:         plan.CopyAudio,
 					PreserveSubtitles: len(infoCopy.SubtitleStreams) > 0,
 					FastCopy:          fastCopy,
+					RotationMode:      effRotMode,
 					UseGPU:            useGPU,
 					GPU:               gpuInfo,
-					Progress: func(p float64) {
-						progMu.Lock()
-						progressPerSeg[idx] = p
-						sum := 0.0
-						for _, v := range progressPerSeg {
-							sum += v
-						}
-						overall := (sum / float64(total)) * partWeight
-						progMu.Unlock()
-						a.post(func() { a.ExportProgress.Set(overall) })
-					},
-				})
+					Progress:          updateProg,
+				}
+				if !fastCopy && !usedMetaRotate {
+					exportOpts.Encoder = plan.Encoder
+					exportOpts.MaxVideoBitrateKbps = plan.MaxVideoBitrateKbps
+				}
+
+				err := media.Export(jobCtx, exportOpts)
 				if err != nil {
 					_ = os.Remove(partialPath)
 					errOnce.Do(func() {
@@ -2992,6 +3170,45 @@ func (a *AppState) ExportSegments() {
 					})
 					return
 				}
+
+				var outSize int64
+				if st, statErr := os.Stat(partialPath); statErr == nil {
+					outSize = st.Size()
+				}
+				retried := false
+				if !fastCopy && !usedMetaRotate && media.ShouldRetryEditExport(seg, plan.EstimatedSourceBytes, outSize) {
+					if retryOpts, ok := media.BuildEditRetryOptions(exportOpts, infoCopy, seg, gpuInfo, plan.EstimatedSourceBytes, outSize); ok {
+						retryPartial := filepath.Join(destDir, fmt.Sprintf(".acaycut-retry-%d-%d.%s", time.Now().UnixNano(), idx, format))
+						retryOpts.Destination = retryPartial
+						retryOpts.Progress = updateProg
+						a.post(func() {
+							a.exportTitle.Set(fmt.Sprintf("正在收紧码率重试 · %s", seg.Name))
+							a.StatusText.Set(fmt.Sprintf("%s 首次输出 %s 超过源片段估算体积 %s，正在收紧码率重试一次…",
+								seg.Name, media.FormatBytes(outSize), media.FormatBytes(plan.EstimatedSourceBytes)))
+						})
+						if retryErr := media.Export(jobCtx, retryOpts); retryErr == nil {
+							retried = true
+							if rst, rStatErr := os.Stat(retryPartial); rStatErr == nil && rst.Size() > 0 && rst.Size() < outSize {
+								_ = os.Remove(partialPath)
+								partialPath = retryPartial
+								outSize = rst.Size()
+							} else {
+								_ = os.Remove(retryPartial)
+							}
+						} else {
+							_ = os.Remove(retryPartial)
+							if jobCtx.Err() != nil {
+								_ = os.Remove(partialPath)
+								errOnce.Do(func() {
+									firstErr = retryErr
+									cancelJobs()
+								})
+								return
+							}
+						}
+					}
+				}
+
 				finalOut, renameErr := commitPartialFile(partialPath, outPath)
 				if renameErr != nil {
 					errOnce.Do(func() {
@@ -3005,6 +3222,15 @@ func (a *AppState) ExportSegments() {
 				progMu.Lock()
 				progressPerSeg[idx] = 1
 				lastOut = outPath
+				summaries[idx] = segExportSummary{
+					outPath:  outPath,
+					outBytes: outSize,
+					estBytes: plan.EstimatedSourceBytes,
+					retried:  retried,
+					cropped:  !seg.Crop.IsFull(),
+					rot:      plan.Rotation,
+					usedMeta: usedMetaRotate,
+				}
 				sum := 0.0
 				for _, v := range progressPerSeg {
 					sum += v
@@ -3080,16 +3306,62 @@ func (a *AppState) ExportSegments() {
 			lastOut = mergedOutPath
 		}
 
+		finalStatus := ""
+		if mergeOut {
+			finalStatus = fmt.Sprintf("合并导出完成，已保存为 %s。", filepath.Base(mergedOutPath))
+		} else if total == 1 {
+			sm := summaries[0]
+			baseName := filepath.Base(sm.outPath)
+			switch {
+			case sm.usedMeta:
+				if sm.rot.NetRotationCW == 0 {
+					finalStatus = fmt.Sprintf("快速元数据旋转完成（未重编码，显示方向已归零 0°）：%s（%s）", media.FormatBytes(sm.outBytes), baseName)
+				} else {
+					finalStatus = fmt.Sprintf("快速元数据旋转完成（未重编码，写入显示方向 %d°）：%s（%s）", sm.rot.NetRotationCW, media.FormatBytes(sm.outBytes), baseName)
+				}
+			case sm.cropped && sm.estBytes > 0 && sm.outBytes > 0:
+				if sm.outBytes < sm.estBytes {
+					saved := 100.0 * (1.0 - float64(sm.outBytes)/float64(sm.estBytes))
+					prefix := "裁剪导出完成"
+					if sm.retried {
+						prefix = "裁剪导出完成（已自动收紧码率重试）"
+					}
+					finalStatus = fmt.Sprintf("%s：%s（源片段约 %s，%s）· %s",
+						prefix, media.FormatBytes(sm.outBytes), media.FormatBytes(sm.estBytes), formatSaved(saved), baseName)
+				} else {
+					growth := 100.0 * (float64(sm.outBytes)/float64(sm.estBytes) - 1.0)
+					prefix := "裁剪导出完成"
+					if sm.retried {
+						prefix = "裁剪导出完成（已收紧重试并保留较小文件）"
+					}
+					finalStatus = fmt.Sprintf("%s：%s（源片段约 %s，较源大 %.1f%%；已保留输出）· %s",
+						prefix, media.FormatBytes(sm.outBytes), media.FormatBytes(sm.estBytes), growth, baseName)
+				}
+			case sm.rot.Path == media.RotationPathReencode:
+				sizeNote := media.FormatBytes(sm.outBytes)
+				if sm.estBytes > 0 && sm.outBytes > 0 {
+					if sm.outBytes <= sm.estBytes {
+						saved := 100.0 * (1.0 - float64(sm.outBytes)/float64(sm.estBytes))
+						sizeNote = fmt.Sprintf("%s（源约 %s，%s）", media.FormatBytes(sm.outBytes), media.FormatBytes(sm.estBytes), formatSaved(saved))
+					} else {
+						growth := 100.0 * (float64(sm.outBytes)/float64(sm.estBytes) - 1.0)
+						sizeNote = fmt.Sprintf("%s（源约 %s，较源大 %.1f%%）", media.FormatBytes(sm.outBytes), media.FormatBytes(sm.estBytes), growth)
+					}
+				}
+				finalStatus = fmt.Sprintf("真旋转导出完成（%s）：%s · %s", sm.rot.Reason, sizeNote, baseName)
+			default:
+				finalStatus = fmt.Sprintf("导出完成：%s（%s）", media.FormatBytes(sm.outBytes), baseName)
+			}
+		} else {
+			finalStatus = fmt.Sprintf("导出完成，共保存 %d 个片段到 %s。", total, outDir)
+		}
+
 		a.markExportTask(TaskDone, "已完成")
 		a.post(func() {
 			if lastOut != "" {
 				a.lastExportPath.Set(lastOut)
 			}
-			if mergeOut {
-				a.StatusText.Set(fmt.Sprintf("合并导出完成，已保存为 %s。", filepath.Base(mergedOutPath)))
-			} else {
-				a.StatusText.Set(fmt.Sprintf("导出完成，共保存 %d 个片段到 %s。", total, outDir))
-			}
+			a.StatusText.Set(finalStatus)
 		})
 	}()
 }
@@ -4506,6 +4778,13 @@ func parseRotationLabel(label string) int {
 	default:
 		return 0
 	}
+}
+
+func parseRotationModeLabel(label string) media.RotationMode {
+	if strings.Contains(label, "真旋转") {
+		return media.RotationModeReencode
+	}
+	return media.RotationModeAuto
 }
 
 func formatShortNum(v float64) string {

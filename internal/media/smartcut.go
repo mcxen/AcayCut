@@ -166,29 +166,206 @@ func FindNextKeyframe(ctx context.Context, input string, fromSeconds, maxScanSec
 	return atOrBefore, hasAt, nextKF, hasNext, nil
 }
 
-func CanLosslessRotate(info VideoInfo, seg ClipSegment, format string, opts ExportOptions) bool {
-	if info.DisplayRotation != 0 || info.IsHDR() || info.DolbyVisionProfile > 0 {
+type RotationMode string
+
+const (
+	RotationModeAuto     RotationMode = "auto"
+	RotationModeReencode RotationMode = "reencode"
+)
+
+type RotationPath string
+
+const (
+	RotationPathNone     RotationPath = "none"
+	RotationPathMetadata RotationPath = "metadata"
+	RotationPathReencode RotationPath = "reencode"
+)
+
+type RotationDecision struct {
+	Path               RotationPath
+	SourceDisplayCW    int
+	UserRotationCW     int
+	NetRotationCW      int
+	DisplayRotationCCW int
+	ReasonCode         string
+	Reason             string
+}
+
+// NormalizeRotationCW snaps an angle in clockwise degrees to {0, 90, 180, 270}.
+func NormalizeRotationCW(deg int) int {
+	norm := ((int(math.Round(float64(deg)/90.0))*90)%360 + 360) % 360
+	if norm == 90 || norm == 180 || norm == 270 {
+		return norm
+	}
+	return 0
+}
+
+// ComposeRotationCW computes the net clockwise rotation when applying userCW on top of sourceDisplayCW.
+// Both inputs and the result are in clockwise degrees ∈ {0, 90, 180, 270}.
+func ComposeRotationCW(sourceDisplayCW, userCW int) int {
+	return NormalizeRotationCW(NormalizeRotationCW(sourceDisplayCW) + NormalizeRotationCW(userCW))
+}
+
+// DisplayRotationCCW converts a net clockwise rotation (0/90/180/270) to FFmpeg's
+// -display_rotation input option value in counter-clockwise degrees (0/270/180/90).
+func DisplayRotationCCW(netClockwiseDeg int) int {
+	switch NormalizeRotationCW(netClockwiseDeg) {
+	case 90:
+		return 270
+	case 180:
+		return 180
+	case 270:
+		return 90
+	default:
+		return 0
+	}
+}
+
+// MapDisplayCropToRaw maps a crop rectangle (cx, cy, cw, ch) defined in post-autorotate display
+// coordinates (dispW × dispH) back to stored (pre-autorotate) frame coordinates for -noautorotate pipelines.
+func MapDisplayCropToRaw(sourceDisplayCW, dispW, dispH, cx, cy, cw, ch int) (rx, ry, rw, rh int) {
+	if cw <= 0 || ch <= 0 {
+		return 0, 0, 0, 0
+	}
+	switch NormalizeRotationCW(sourceDisplayCW) {
+	case 90:
+		// Forward 90° CW: x_d = H_r - 1 - y_r, y_d = x_r (with W_r = dispH, H_r = dispW).
+		return cy, dispW - cx - cw, ch, cw
+	case 180:
+		// Forward 180°: x_d = W_r - 1 - x_r, y_d = H_r - 1 - y_r.
+		return dispW - cx - cw, dispH - cy - ch, cw, ch
+	case 270:
+		// Forward 270° CW (90° CCW): x_d = y_r, y_d = W_r - 1 - x_r (with W_r = dispH, H_r = dispW).
+		return dispH - cy - ch, cx, ch, cw
+	default:
+		return cx, cy, cw, ch
+	}
+}
+
+// CanCopyVideoCodec reports whether a video stream codec can be losslessly stream-copied into format.
+func CanCopyVideoCodec(codec, format string) bool {
+	c := strings.ToLower(strings.TrimSpace(codec))
+	if c == "" || c == "unknown" {
+		return true
+	}
+	f := strings.ToLower(strings.TrimSpace(format))
+	if f == "mkv" {
+		return true
+	}
+	switch c {
+	case "h264", "hevc", "h265", "av1", "mpeg4", "mpeg2video", "mjpeg", "vp9":
+		return true
+	case "prores", "dnxhd", "qtrle":
+		return f == "mov"
+	default:
 		return false
 	}
-	if format != "mp4" && format != "mov" {
-		return false
+}
+
+// EvaluateRotation decides whether a segment's rotation takes the lossless metadata path
+// (stream copy + -display_rotation) or requires true pixel rotation (transpose re-encode),
+// returning exact composed angles and a human-readable Chinese explanation.
+func EvaluateRotation(info VideoInfo, seg ClipSegment, format string, opts ExportOptions) RotationDecision {
+	srcCW := NormalizeRotationCW(info.DisplayRotation)
+	userCW := NormalizeRotationCW(seg.Rotation)
+	netCW := ComposeRotationCW(srcCW, userCW)
+	dec := RotationDecision{
+		SourceDisplayCW:    srcCW,
+		UserRotationCW:     userCW,
+		NetRotationCW:      netCW,
+		DisplayRotationCCW: DisplayRotationCCW(netCW),
 	}
-	if seg.Rotation != 90 && seg.Rotation != 180 && seg.Rotation != 270 {
-		return false
+	if userCW == 0 {
+		dec.Path = RotationPathNone
+		dec.ReasonCode = "none"
+		return dec
 	}
-	if !seg.Crop.IsFull() || seg.Mirror || math.Abs(seg.Speed-1) > 1e-6 ||
-		seg.FadeIn > 0 || seg.FadeOut > 0 || math.Abs(seg.Volume-1) > 1e-6 {
-		return false
+
+	f := strings.ToLower(strings.TrimSpace(format))
+	if f != "mov" && f != "mkv" {
+		f = "mp4"
 	}
+
+	if opts.RotationMode == RotationModeReencode {
+		dec.Path = RotationPathReencode
+		dec.ReasonCode = "user_compat"
+		dec.Reason = "已选择真旋转（兼容所有播放器），将重编码像素"
+		return dec
+	}
+
+	var pixelEdits []string
+	if !seg.Crop.IsFull() {
+		pixelEdits = append(pixelEdits, "画面裁剪")
+	}
+	if seg.Mirror {
+		pixelEdits = append(pixelEdits, "水平镜像")
+	}
+	if math.Abs(seg.Speed-1) > 1e-6 {
+		pixelEdits = append(pixelEdits, "变速")
+	}
+	if seg.FadeIn > 0 || seg.FadeOut > 0 {
+		pixelEdits = append(pixelEdits, "淡入淡出")
+	}
+	if math.Abs(seg.Volume-1) > 1e-6 {
+		pixelEdits = append(pixelEdits, "音量调整")
+	}
+	if len(pixelEdits) > 0 {
+		dec.Path = RotationPathReencode
+		dec.ReasonCode = "pixel_edits"
+		dec.Reason = fmt.Sprintf("叠加了%s，需走真旋转重编码", strings.Join(pixelEdits, "、"))
+		return dec
+	}
+
 	if opts.MaxEdge > 0 || opts.MaxFPS > 0 || opts.OutputWidth > 0 || opts.OutputHeight > 0 ||
-		opts.SquarePixels || opts.PreserveDisplayAspect || opts.VideoBitrateKbps != nil || opts.MaxVideoBitrateKbps != nil {
-		return false
+		opts.SquarePixels || opts.PreserveDisplayAspect || opts.VideoBitrateKbps != nil ||
+		opts.MaxVideoBitrateKbps != nil || strings.EqualFold(strings.TrimSpace(opts.Deinterlace), "on") {
+		dec.Path = RotationPathReencode
+		dec.ReasonCode = "encode_options"
+		dec.Reason = "已设置缩放/帧率/码率等重编码参数，需走真旋转"
+		return dec
 	}
-	return true
+
+	if f == "mkv" {
+		dec.Path = RotationPathReencode
+		dec.ReasonCode = "mkv_container"
+		dec.Reason = "MKV 容器不支持通用无损旋转标记（改用 MP4/MOV 可秒出）"
+		return dec
+	}
+
+	if !CanCopyVideoCodec(info.VideoCodec, f) {
+		dec.Path = RotationPathReencode
+		dec.ReasonCode = "unsupported_video_codec"
+		dec.Reason = fmt.Sprintf("源编码 %s 不支持直接无损写入 %s，需走真旋转重编码", strings.ToUpper(info.VideoCodec), strings.ToUpper(f))
+		return dec
+	}
+
+	if !opts.FastCopy && seg.Start > 0.02 {
+		dec.Path = RotationPathReencode
+		dec.ReasonCode = "precise_trim_start"
+		dec.Reason = "精确导出起点不在片头，非关键帧起点需走真旋转重编码（切换快速复制可秒出）"
+		return dec
+	}
+
+	dec.Path = RotationPathMetadata
+	if netCW == 0 {
+		dec.ReasonCode = "lossless_reset_zero"
+		dec.Reason = fmt.Sprintf("快速元数据旋转（源 %d° + %d° → 归零 0°）：不重编码、秒出、体积不变", srcCW, userCW)
+	} else if srcCW != 0 {
+		dec.ReasonCode = "lossless_metadata"
+		dec.Reason = fmt.Sprintf("快速元数据旋转（源 %d° + %d° → 净 %d°）：不重编码、秒出、体积不变", srcCW, userCW, netCW)
+	} else {
+		dec.ReasonCode = "lossless_metadata"
+		dec.Reason = fmt.Sprintf("快速元数据旋转（写入显示方向 %d°）：不重编码、秒出、体积不变", netCW)
+	}
+	return dec
+}
+
+func CanLosslessRotate(info VideoInfo, seg ClipSegment, format string, opts ExportOptions) bool {
+	return EvaluateRotation(info, seg, format, opts).Path == RotationPathMetadata
 }
 
 func CanSmartCut(info VideoInfo, seg ClipSegment, opts ExportOptions) bool {
-	if info.IsHDR() || info.DolbyVisionProfile > 0 || info.IsInterlaced() {
+	if info.DisplayRotation != 0 || info.IsHDR() || info.DolbyVisionProfile > 0 || info.IsInterlaced() {
 		return false
 	}
 	if strings.EqualFold(strings.TrimSpace(opts.Deinterlace), "on") {
@@ -221,22 +398,13 @@ func CanSmartCut(info VideoInfo, seg ClipSegment, opts ExportOptions) bool {
 }
 
 func ccwDisplayRotation(clockwiseDeg int) int {
-	switch clockwiseDeg {
-	case 90:
-		return 270
-	case 180:
-		return 180
-	case 270:
-		return 90
-	default:
-		return 0
-	}
+	return DisplayRotationCCW(clockwiseDeg)
 }
 
-func exportLosslessCopy(ctx context.Context, ffmpeg, format string, opts ExportOptions, displayRotCCW int) error {
+func buildLosslessCopyArgs(format string, opts ExportOptions, overrideDisplayRot bool, displayRotCCW int) []string {
 	seg := opts.Segment
 	args := []string{"-hide_banner", "-nostdin", "-y", "-ignore_unknown"}
-	if displayRotCCW != 0 {
+	if overrideDisplayRot {
 		args = append(args, "-display_rotation:v:0", strconv.Itoa(displayRotCCW))
 	}
 	args = append(args,
@@ -253,10 +421,17 @@ func exportLosslessCopy(ctx context.Context, ffmpeg, format string, opts ExportO
 	args = append(args, subMapArgs...)
 	args = append(args, "-c:v", "copy")
 	if opts.IncludeAudio {
-		args = append(args, "-c:a", "copy")
+		if opts.Info.HasAudio && opts.Info.AudioCodec != "" && !opts.Info.CanCopyAudio(format) {
+			args = append(args, "-c:a", "aac", "-b:a", "128k")
+		} else {
+			args = append(args, "-c:a", "copy")
+		}
 	}
 	args = append(args, subCodecArgs...)
 	args = append(args, "-map_metadata", "0")
+	if overrideDisplayRot && displayRotCCW == 0 {
+		args = append(args, "-metadata:s:v:0", "rotate=")
+	}
 	if opts.Info.Duration > 0 && seg.Start <= 0.05 && seg.End >= opts.Info.Duration-0.05 {
 		args = append(args, "-map_chapters", "0")
 	}
@@ -268,6 +443,12 @@ func exportLosslessCopy(ctx context.Context, ffmpeg, format string, opts ExportO
 		args = append(args, "-movflags", "+faststart+use_metadata_tags")
 	}
 	args = append(args, "-progress", "pipe:1", opts.Destination)
+	return args
+}
+
+func exportLosslessCopy(ctx context.Context, ffmpeg, format string, opts ExportOptions, overrideDisplayRot bool, displayRotCCW int) error {
+	seg := opts.Segment
+	args := buildLosslessCopyArgs(format, opts, overrideDisplayRot, displayRotCCW)
 	return runProgress(ctx, ffmpeg, args, seg.End-seg.Start, opts.Progress)
 }
 
@@ -276,7 +457,7 @@ func exportSmartCut(ctx context.Context, ffmpeg, format string, opts ExportOptio
 	info := opts.Info
 
 	if seg.Start <= 0.02 {
-		return exportLosslessCopy(ctx, ffmpeg, format, opts, 0)
+		return exportLosslessCopy(ctx, ffmpeg, format, opts, false, 0)
 	}
 
 	scanSpan := math.Min(15.0, math.Max(3.0, seg.End-seg.Start))
@@ -285,7 +466,7 @@ func exportSmartCut(ctx context.Context, ffmpeg, format string, opts ExportOptio
 		return err
 	}
 	if hasAt {
-		return exportLosslessCopy(ctx, ffmpeg, format, opts, 0)
+		return exportLosslessCopy(ctx, ffmpeg, format, opts, false, 0)
 	}
 	if !hasNext || nextKF <= seg.Start+0.02 || nextKF >= seg.End-0.25 {
 		return fmt.Errorf("smartcut: no usable split keyframe")

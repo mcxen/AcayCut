@@ -395,6 +395,9 @@ func newTestListReadabilityAppState() *AppState {
 		EndTimeInput:      ui.NewSignal("00:00:10.000"),
 		SpeedInput:        ui.NewSignal("1×"),
 		RotationInput:     ui.NewSignal("保持原方向"),
+		RotationMode:      ui.NewSignal("自动（优先快速）"),
+		ExportMode:        ui.NewSignal("快速复制"),
+		ExportFormat:      ui.NewSignal("MP4"),
 		FadeInInput:       ui.NewSignal("0"),
 		FadeOutInput:      ui.NewSignal("0"),
 		MirrorInput:       ui.NewSignal(false),
@@ -515,5 +518,79 @@ func TestListSelectionTextContrast(t *testing.T) {
 			tt.Advance(300 * time.Millisecond)
 			checkReadable("segment-click-third-settled")
 		})
+	}
+}
+
+func TestRotationModeAndExportCompatibilityUI(t *testing.T) {
+	newApp := func(info *media.VideoInfo) *AppState {
+		seg := media.NewSegment(1, "片段 1", 0, info.Duration)
+		return &AppState{
+			VideoInfo:       ui.NewSignalFunc[*media.VideoInfo](info, nil),
+			StatusText:      ui.NewSignal(""),
+			Segments:        ui.NewSignalFunc([]media.ClipSegment{seg}, nil),
+			SelectedID:      ui.NewSignal(1),
+			SpeedInput:      ui.NewSignal("1×"),
+			RotationInput:   ui.NewSignal("保持原方向"),
+			RotationMode:    ui.NewSignal("自动（优先快速）"),
+			FadeInInput:     ui.NewSignal("0"),
+			FadeOutInput:    ui.NewSignal("0"),
+			MirrorInput:     ui.NewSignal(false),
+			VolumeInput:     ui.NewSignal(1.0),
+			ExportMode:      ui.NewSignal("快速复制"),
+			ExportLayout:    ui.NewSignal("分别导出"),
+			ExportFormat:    ui.NewSignal("MP4"),
+			ExportQuality:   ui.NewSignal("均衡"),
+			InvertSelection: ui.NewSignal(false),
+			CanUndo:         ui.NewSignal(false),
+			CanRedo:         ui.NewSignal(false),
+			NativePlayer:    ui.NewSignalFunc[*ui.VideoPlayer](nil, nil),
+			StartTimeInput:  ui.NewSignal("00:00:00.000"),
+			EndTimeInput:    ui.NewSignal("00:00:00.000"),
+		}
+	}
+
+	// 1. Phone video (DisplayRotation=90) pure rotation in MP4 stays in 快速复制!
+	phoneApp := newApp(&media.VideoInfo{
+		Width:           1080,
+		Height:          1920,
+		Duration:        15,
+		VideoCodec:      "hevc",
+		DisplayRotation: 90,
+		ColorTransfer:   "smpte2084", // HDR too!
+	})
+	phoneApp.RotationInput.Set("逆时针 90°") // +270 => net 0° reset!
+	phoneApp.ApplySegmentSettings()
+	if phoneApp.ExportMode.Peek() != "快速复制" {
+		t.Errorf("phone HDR pure rotation in MP4 should stay in 快速复制, got %q (status=%q)",
+			phoneApp.ExportMode.Peek(), phoneApp.StatusText.Peek())
+	}
+	if !strings.Contains(phoneApp.StatusText.Peek(), "快速元数据旋转") || !strings.Contains(phoneApp.StatusText.Peek(), "归零") {
+		t.Errorf("expected fast metadata reset status, got %q", phoneApp.StatusText.Peek())
+	}
+
+	// 2. Switching output format to MKV switches to 精确导出 with clear hint mentioning MP4/MOV!
+	phoneApp.ExportFormat.Set("MKV")
+	phoneApp.OnExportSettingsChanged()
+	if phoneApp.ExportMode.Peek() != "精确导出" {
+		t.Errorf("MKV pure rotation should switch to 精确导出, got %q", phoneApp.ExportMode.Peek())
+	}
+	if !strings.Contains(phoneApp.StatusText.Peek(), "MKV") || !strings.Contains(phoneApp.StatusText.Peek(), "MP4") {
+		t.Errorf("MKV status must mention MKV and MP4/MOV fast alternative, got %q", phoneApp.StatusText.Peek())
+	}
+
+	// 3. Explicit 真旋转 mode switches 快速复制 -> 精确导出 with clear status.
+	compatApp := newApp(&media.VideoInfo{Width: 1920, Height: 1080, Duration: 10, VideoCodec: "h264"})
+	compatApp.RotationInput.Set("顺时针 90°")
+	compatApp.ApplySegmentSettings()
+	if compatApp.ExportMode.Peek() != "快速复制" {
+		t.Fatalf("auto pure rotation in MP4 should stay in 快速复制")
+	}
+	compatApp.RotationMode.Set("真旋转（兼容所有播放器）")
+	compatApp.OnRotationModeChanged()
+	if compatApp.ExportMode.Peek() != "精确导出" {
+		t.Errorf("真旋转 mode should switch to 精确导出, got %q", compatApp.ExportMode.Peek())
+	}
+	if !strings.Contains(compatApp.StatusText.Peek(), "真旋转") {
+		t.Errorf("expected 真旋转 status, got %q", compatApp.StatusText.Peek())
 	}
 }
