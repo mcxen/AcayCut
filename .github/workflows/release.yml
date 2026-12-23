@@ -57,7 +57,7 @@ jobs:
           - The macOS Apple Silicon app requires macOS 15 or later, is signed ad hoc, and is not notarized. After dragging it to Applications, open it with right-click › Open the first time, or run `xattr -dr com.apple.quarantine /Applications/AcayCut.app`.
           - The Windows x64 installer is not code-signed: SmartScreen may ask you to confirm (More info › Run anyway).
           - The Linux x64 packages (`.deb`, `.rpm`, `.tar.gz` + `install.sh`, and `PKGBUILD`) require GTK 4.14 or later (`libgtk-4-1` on Debian/Ubuntu 24.04+, `gtk4` on Fedora/Arch; no WebKitGTK required). User-local installs via `install.sh` or `.tar.gz` in `~/.local` support signed in-app auto-updates (`update-linux-amd64.json`); system package installs (`.deb`/`.rpm`) are updated through your package manager.
-          - AcayCut checks for signed updates itself (menu or the header update button), using the `tvv.tw` mirror first on Chinese locales with Ed25519 verification and automatic GitHub fallback.
+          - AcayCut checks for signed updates itself (from the Settings window), using the `tvv.tw` mirror first on Chinese locales with Ed25519 verification and automatic GitHub fallback.
           - Windows and macOS packages bundle FFmpeg/FFprobe 9.0.2 from AcayCut's `media-v9.0.2` release; Linux x64 packages bundle pinned static FFmpeg/FFprobe 9.1 (GPL-3.0-or-later, SHA-256 verified) from `BtbN/FFmpeg-Builds` (`autobuild-2026-11-30-12-45`). Corresponding source archives, build recipes, and dependency notices are linked in `THIRD-PARTY-NOTICES.md`. AcayCut is licensed under AGPL-3.0-or-later.
           EOF2
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \

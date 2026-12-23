@@ -2,7 +2,7 @@
   "name": "AcayCut",
   "slug": "acaycut",
   "identifier": "dev.acaycut.app",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "license": "AGPL-3.0-or-later",
   "icon": "resources/icon.png",
   "main": ".",

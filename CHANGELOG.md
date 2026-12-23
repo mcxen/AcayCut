@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.6
+
+### 简体中文
+
+- 快速旋转：纯旋转默认只改显示方向元数据、不重编码，秒级导出且体积不变，源视频已带旋转角度时自动合成净角度，手机 HDR 视频同样适用；叠加裁剪、镜像、变速、输出 MKV 或选择「真旋转（兼容所有播放器）」时才真正旋转像素，真旋转优先走硬件路径。
+- 修复裁剪后文件有时比原视频还大的问题：裁剪编码改用 capped CRF，码率上限按裁剪后画面面积比缩放，音频能流拷贝就流拷贝。
+- 修复智能瘦身分析后「按建议瘦身并另存」按钮无法点击的问题：分析完成即可导出，预计节省不足、预计变大或未达保真标准时会先弹确认说明预计结果，确认后照常导出，导出后如实显示实际体积变化；未分析时按钮上方直接提示需先分析。
+- 修复浅色主题下左侧视频列表与片段列表选中行文字为白色、看不清的问题，选中行文字改随主题色。
+- 首页顶部移除检查更新按钮，检查更新统一在设置窗口中进行。
+- 压缩与瘦身的细节修复：多音轨基准码率、MKV 码率标签兜底、队列同路径去重、同名文件以父目录区分、输出冲突防覆盖。
+
+### English
+
+- Fast rotation: rotating alone now only rewrites the display-orientation metadata without re-encoding, exporting in seconds at the same file size; angles compose with any rotation already in the source, including phone HDR clips. Pixels are truly rotated only when combined with crop, mirror, or speed changes, when exporting MKV, or when "true rotation (all players)" is chosen, preferring hardware transpose paths.
+- Fixed cropped exports sometimes being larger than the source: crop encoding now uses capped CRF with the bitrate ceiling scaled by the cropped area, and audio is stream-copied when possible.
+- Fixed the "Slim as suggested and save as" button being unclickable after analysis: export is now available once analysis finishes; when the estimate shows little saving, a larger file, or fidelity below target, a confirmation explains the expected result first, and the actual size change is reported after export. Before analysis, the UI now says analysis is required.
+- Fixed unreadable white selected-row text in the video queue and segment lists on the light theme; selected text now follows the theme color.
+- Removed the check-for-updates button from the header; updates are checked from the Settings window.
+- Compression and slimming detail fixes: multi-audio-track reference bitrate, MKV bitrate-tag fallback, queue de-duplication by path, same-name files distinguished by parent folder, and output overwrite protection.
+
 ## 0.4.5
 
 ### 简体中文
