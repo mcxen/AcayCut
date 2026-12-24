@@ -26,6 +26,7 @@ func (a *AppState) renderTimelineCard() {
 
 	var canvasEl ui.Element
 	cursorSig := ui.NewSignal(s.CursorDefault)
+	hoverTip := ui.NewSignal("")
 
 	var (
 		dragKind   timelineDragKind
@@ -68,6 +69,7 @@ func (a *AppState) renderTimelineCard() {
 	}
 
 	ui.Effect(func() {
+		a.Mode.Get()
 		a.VideoInfo.Get()
 		a.Segments.Get()
 		a.SelectedID.Get()
@@ -83,7 +85,7 @@ func (a *AppState) renderTimelineCard() {
 
 	ui.Box().Style(
 		s.Width(s.Fill),
-		s.Height(56),
+		s.Height(60),
 		s.NoShrink(true),
 		s.Background(colorHeaderBg),
 		s.When(vibrant.Get, s.Background(colorHeaderVibrant)),
@@ -91,7 +93,14 @@ func (a *AppState) renderTimelineCard() {
 		s.BorderColor(s.Palette.Border),
 	).Children(func() {
 		ui.Box().Ref(&canvasEl).
+			Tooltip(hoverTip).
+			TooltipFollowsPointer(s.Horizontal).
 			Style(s.Width(s.Fill), s.Height(s.Fill), s.Cursor(cursorSig)).
+			OnHover(func(in bool) {
+				if !in {
+					hoverTip.Set("")
+				}
+			}).
 			OnScroll(func(ev ui.ScrollEvent) bool {
 				info := a.VideoInfo.Peek()
 				if info == nil {
@@ -119,17 +128,38 @@ func (a *AppState) renderTimelineCard() {
 				info := a.VideoInfo.Peek()
 				if info == nil {
 					cursorSig.Set(s.CursorDefault)
+					hoverTip.Set("")
 					return
 				}
 				b := canvasEl.Bounds()
 				track := trackRectOf(ui.Rect{W: b.W, H: b.H})
 				if y < track.Y-4 || y > track.Y+track.H+4 {
 					cursorSig.Set(s.CursorDefault)
+					hoverTip.Set("")
 					return
 				}
 				winStart, winDur := visibleWindow(info.Duration)
 				segs := a.Segments.Peek()
 				selID := a.SelectedID.Peek()
+				if !dragActive {
+					var hoveredSeg *media.ClipSegment
+					for i := range segs {
+						sx := timeToX(segs[i].Start, track, winStart, winDur)
+						ex := timeToX(segs[i].End, track, winStart, winDur)
+						if x >= sx && x <= ex {
+							if hoveredSeg == nil || segs[i].ID == selID {
+								hoveredSeg = &segs[i]
+							}
+						}
+					}
+					if hoveredSeg != nil {
+						hoverTip.Set(FormatSegmentTooltip(*hoveredSeg, info, HasRotationMismatch(segs)))
+					} else {
+						hoverTip.Set("")
+					}
+				} else {
+					hoverTip.Set("")
+				}
 				for _, seg := range segs {
 					if seg.ID != selID {
 						continue
@@ -239,6 +269,7 @@ func (a *AppState) renderTimelineCard() {
 						return
 					}
 					a.StopPlayback()
+					hoverTip.Set("")
 					dragKind = tlDragSeek
 					dragSegID = 0
 					dragActive = true
@@ -266,7 +297,7 @@ func (a *AppState) renderTimelineCard() {
 							ex := timeToX(seg.End, track, winStart, winDur)
 							if ev.X >= sx-8 && ev.X <= ex+8 {
 								if seg.ID != selID {
-									a.SelectSegment(seg.ID)
+									a.selectSegmentNoSeek(seg.ID)
 								}
 								if math.Abs(float64(ev.X-sx)) <= 11 {
 									dragKind = tlDragStart
@@ -436,6 +467,7 @@ func (a *AppState) renderTimelineCard() {
 						}
 					}
 
+					rotMismatch := HasRotationMismatch(segs)
 					for _, seg := range segs {
 						sx := timeToX(seg.Start, track, winStart, winDur)
 						ex := timeToX(seg.End, track, winStart, winDur)
@@ -464,7 +496,11 @@ func (a *AppState) renderTimelineCard() {
 							p.Border(segRect, s.RGBA(255, 255, 255, 0.72), 1.5, 5)
 						}
 
-						if len(segs) > 1 && segRect.W >= 40 {
+						visLeft := float32(math.Max(float64(segRect.X+10), float64(track.X+8)))
+						visRight := float32(math.Min(float64(segRect.X+segRect.W-10), float64(track.X+track.W-8)))
+						availW := visRight - visLeft
+
+						if len(segs) > 1 && segRect.W >= 36 {
 							lblText := seg.Name
 							if invert {
 								lblText = "去除 · " + seg.Name
@@ -478,13 +514,57 @@ func (a *AppState) renderTimelineCard() {
 								pillBg = colorTrimYellow
 								pillTxt = s.Hex("#1B1705")
 							}
-							px := segRect.X + 10
-							if px < track.X+8 {
-								px = track.X + 8
+							if lbl.Width+8 <= availW {
+								p.Fill(ui.Rect{X: visLeft, Y: segRect.Y + 3, W: lbl.Width + 8, H: lbl.Height + 3}, pillBg, 4)
+								p.Text(lbl, visLeft+4, segRect.Y+4.5, pillTxt)
 							}
-							if px+lbl.Width+10 <= segRect.X+segRect.W-10 {
-								p.Fill(ui.Rect{X: px, Y: segRect.Y + 4, W: lbl.Width + 8, H: lbl.Height + 3}, pillBg, 4)
-								p.Text(lbl, px+4, segRect.Y+5.5, pillTxt)
+						}
+
+						badges := BuildSegmentBadges(seg, info, rotMismatch)
+						if len(badges) > 0 && availW > 8 {
+							badgeStyle := s.Of(s.FontSize(9), s.FontWeight(s.Semibold), styleTabular)
+							layouts := make([]*ui.TextLayout, len(badges))
+							widths := make([]float32, len(badges))
+							badgeH := float32(14)
+							for i, b := range badges {
+								layouts[i] = p.ShapeText(b.Label, badgeStyle, 0)
+								widths[i] = layouts[i].Width + 8
+								if layouts[i].Height+3 > badgeH {
+									badgeH = layouts[i].Height + 3
+								}
+							}
+							sampleOverflow := p.ShapeText(fmt.Sprintf("+%d", len(badges)), badgeStyle, 0)
+							overflowW := sampleOverflow.Width + 8
+							visible, hidden, showOverflow := FoldBadgesForWidth(badges, widths, availW, 3, overflowW)
+
+							by := segRect.Y + segRect.H - badgeH - 3
+							bx := visLeft
+							for i, b := range visible {
+								bg, borderCol, txtCol := timelineBadgeColors(b)
+								pr := ui.Rect{X: bx, Y: by, W: widths[i], H: badgeH}
+								p.Fill(pr, bg, 4)
+								if borderCol != (s.Color{}) {
+									p.Border(pr, borderCol, 1, 4)
+								}
+								p.Text(layouts[i], bx+4, by+(badgeH-layouts[i].Height)/2, txtCol)
+								bx += widths[i] + 3
+							}
+							if showOverflow && hidden > 0 {
+								ovText := fmt.Sprintf("+%d", hidden)
+								ovLayout := p.ShapeText(ovText, badgeStyle, 0)
+								ow := ovLayout.Width + 8
+								pr := ui.Rect{X: bx, Y: by, W: ow, H: badgeH}
+								p.Fill(pr, s.RGBA(15, 23, 42, 0.80), 4)
+								p.Border(pr, s.RGBA(255, 255, 255, 0.28), 1, 4)
+								p.Text(ovLayout, bx+4, by+(badgeH-ovLayout.Height)/2, s.RGB(255, 255, 255))
+							} else if len(visible) == 0 && segRect.W >= 8 {
+								dotCol := s.Palette.Accent
+								if rotMismatch && seg.Rotation != 0 {
+									dotCol = s.Hex("#F59E0B")
+								}
+								dotX := segRect.X + (segRect.W-6)/2
+								dotY := segRect.Y + segRect.H - 9
+								p.Fill(ui.Rect{X: dotX, Y: dotY, W: 6, H: 6}, dotCol, 999)
 							}
 						}
 					}
@@ -566,6 +646,21 @@ func (a *AppState) renderTimelineCard() {
 				}
 			})
 	})
+}
+
+func timelineBadgeColors(b SegmentBadge) (bg, border, txt s.Color) {
+	switch {
+	case b.Kind == BadgeRotation && b.Accent:
+		return s.Hex("#D97706").Alpha(0.95), s.Hex("#FDE68A").Alpha(0.85), s.RGB(255, 255, 255)
+	case b.Kind == BadgeRotation && b.Muted:
+		return s.RGBA(15, 23, 42, 0.72), s.RGBA(255, 255, 255, 0.30), s.RGBA(255, 255, 255, 0.80)
+	case b.Kind == BadgeRotation:
+		return s.Hex("#1D4ED8").Alpha(0.90), s.Hex("#93C5FD").Alpha(0.70), s.RGB(255, 255, 255)
+	case b.Kind == BadgeCrop:
+		return s.Hex("#2563EB").Alpha(0.88), s.Hex("#93C5FD").Alpha(0.75), s.RGB(255, 255, 255)
+	default:
+		return s.RGBA(15, 23, 42, 0.80), s.RGBA(255, 255, 255, 0.25), s.RGB(255, 255, 255)
+	}
 }
 
 func pickTickInterval(winDur, widthPx float64) float64 {

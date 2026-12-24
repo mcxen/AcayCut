@@ -954,7 +954,7 @@ func (a *AppState) renderExportProgress() {
 func formatSegmentSummary(seg media.ClipSegment, info media.VideoInfo) string {
 	parts := []string{seg.Name}
 	if !seg.Crop.IsFull() {
-		w, h := media.EffectiveCropSize(seg.Crop, info)
+		w, h := EffectiveOutputSize(seg.Crop, &info, seg.Rotation)
 		parts = append(parts, fmt.Sprintf("裁剪 %d×%d", w, h))
 	}
 	if seg.Rotation != 0 {

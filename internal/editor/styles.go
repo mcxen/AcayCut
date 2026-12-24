@@ -8,23 +8,31 @@ import (
 )
 
 var (
-	colorCanvasBg      = s.LightDark(s.Hex("#F3F5F8"), s.Hex("#14171E"))
-	colorHeaderBg      = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#1B1F27"))
-	colorHeaderVibrant = s.LightDark(s.RGBA(255, 255, 255, 0.80), s.RGBA(24, 28, 36, 0.78))
-	colorDrawerBg      = s.LightDark(s.Hex("#F8FAFC"), s.Hex("#1A1D25"))
-	colorCardBg        = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#222630"))
-	colorCardSubBg     = s.LightDark(s.Hex("#F2F4F7"), s.Hex("#2A2F3B"))
-	colorSegTrackBg    = s.LightDark(s.Hex("#EEF0F4"), s.Hex("#252932"))
-	colorSegPillBg     = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#343A46"))
-	colorStageBg       = s.LightDark(s.Hex("#E7EAF0"), s.Hex("#13161D"))
-	colorCheckerA      = s.LightDark(s.Hex("#E7EAF0"), s.Hex("#14171F"))
-	colorCheckerB      = s.LightDark(s.Hex("#EEF1F6"), s.Hex("#1B1F29"))
-	colorStagePill     = s.RGBA(14, 17, 23, 0.78)
-	colorPlayhead      = s.Hex("#EF4444")
-	colorTrimYellow    = s.Hex("#FACC15")
-	colorTrimYellowInk = s.RGBA(27, 23, 5, 0.62)
-	colorRowActive     = s.LightDark(s.Hex("#EEF5FF"), s.Hex("#1C2C45"))
-	colorSubtleText    = s.Palette.TextMuted
+	colorCanvasBg         = s.LightDark(s.Hex("#F3F5F8"), s.Hex("#14171E"))
+	colorHeaderBg         = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#1B1F27"))
+	colorHeaderVibrant    = s.LightDark(s.RGBA(255, 255, 255, 0.80), s.RGBA(24, 28, 36, 0.78))
+	colorDrawerBg         = s.LightDark(s.Hex("#F8FAFC"), s.Hex("#1A1D25"))
+	colorCardBg           = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#222630"))
+	colorCardSubBg        = s.LightDark(s.Hex("#F2F4F7"), s.Hex("#2A2F3B"))
+	colorSegTrackBg       = s.LightDark(s.Hex("#EEF0F4"), s.Hex("#252932"))
+	colorSegPillBg        = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#343A46"))
+	colorStageBg          = s.LightDark(s.Hex("#E7EAF0"), s.Hex("#13161D"))
+	colorCheckerA         = s.LightDark(s.Hex("#E7EAF0"), s.Hex("#14171F"))
+	colorCheckerB         = s.LightDark(s.Hex("#EEF1F6"), s.Hex("#1B1F29"))
+	colorStagePill        = s.RGBA(14, 17, 23, 0.78)
+	colorPlayhead         = s.Hex("#EF4444")
+	colorTrimYellow       = s.Hex("#FACC15")
+	colorTrimYellowInk    = s.RGBA(27, 23, 5, 0.62)
+	colorRowActive        = s.LightDark(s.Hex("#EEF5FF"), s.Hex("#1C2C45"))
+	colorSubtleText       = s.Palette.TextMuted
+	colorBadgeAmberBg     = s.LightDark(s.Hex("#FEF3C7"), s.RGBA(245, 158, 11, 0.22))
+	colorBadgeAmberBorder = s.LightDark(s.Hex("#F59E0B"), s.Hex("#F59E0B").Alpha(0.65))
+	colorBadgeAmberText   = s.LightDark(s.Hex("#92400E"), s.Hex("#FCD34D"))
+	colorBadgeCropBg      = s.LightDark(s.Hex("#DBEAFE"), s.RGBA(59, 130, 246, 0.22))
+	colorBadgeCropBorder  = s.LightDark(s.Hex("#93C5FD"), s.Hex("#60A5FA").Alpha(0.55))
+	colorBadgeCropText    = s.LightDark(s.Hex("#1D4ED8"), s.Hex("#93C5FD"))
+	colorBadgeNeutralBg   = s.LightDark(s.Hex("#EEF2F6"), s.Hex("#2C323E"))
+	colorBadgeMutedBg     = s.LightDark(s.Hex("#F3F4F6"), s.Hex("#242933"))
 )
 
 var (
@@ -280,7 +288,7 @@ var (
 	styleStage = s.Of(
 		s.Width(s.Fill),
 		s.Grow(1),
-		s.MinHeight(220),
+		s.MinHeight(180),
 		s.Background(colorStageBg),
 		s.Overflow(s.Clip),
 	)
