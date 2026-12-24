@@ -103,7 +103,7 @@ func main() {
 				Label: "视图",
 				Submenu: []*mygo.MenuItem{
 					{
-						Label:       "剪辑",
+						Label:       "编辑视图",
 						Accelerator: "CmdOrCtrl+1",
 						Click: func(*mygo.MenuItem, *mygo.Window) {
 							if state != nil {
@@ -116,25 +116,42 @@ func main() {
 						Accelerator: "CmdOrCtrl+2",
 						Click: func(*mygo.MenuItem, *mygo.Window) {
 							if state != nil {
-								state.SetMode(editor.ModeCrop)
+								state.ToggleCropOverlay()
 							}
 						},
 					},
 					{
-						Label:       "压缩",
+						Label:       "视频压缩",
 						Accelerator: "CmdOrCtrl+3",
 						Click: func(*mygo.MenuItem, *mygo.Window) {
 							if state != nil {
-								state.SetMode(editor.ModeCompress)
+								state.ToggleRightDrawer(editor.DrawerCompress)
 							}
 						},
 					},
 					{
-						Label:       "瘦身",
+						Label:       "智能瘦身",
 						Accelerator: "CmdOrCtrl+4",
 						Click: func(*mygo.MenuItem, *mygo.Window) {
 							if state != nil {
-								state.SetMode(editor.ModeSlim)
+								state.ToggleRightDrawer(editor.DrawerSlim)
+							}
+						},
+					},
+					mygo.Separator(),
+					{
+						Label: "视频队列",
+						Click: func(*mygo.MenuItem, *mygo.Window) {
+							if state != nil {
+								state.ToggleQueueDrawer()
+							}
+						},
+					},
+					{
+						Label: "片段与参数",
+						Click: func(*mygo.MenuItem, *mygo.Window) {
+							if state != nil {
+								state.ToggleRightDrawer(editor.DrawerSegments)
 							}
 						},
 					},
@@ -155,7 +172,7 @@ func main() {
 			MinHeight:       680,
 			StateKey:        "main",
 			TitleBarStyle:   mygo.TitleBarHidden,
-			TitleBarHeight:  56,
+			TitleBarHeight:  44,
 			AutoHideMenuBar: runtime.GOOS != "darwin",
 			BackgroundColor: "light-dark(#F5F6F8, #14161A)",
 			Vibrancy:        mygo.VibrancyUnderWindow,

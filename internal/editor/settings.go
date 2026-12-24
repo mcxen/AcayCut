@@ -32,6 +32,8 @@ type AppSettings struct {
 	DefaultEncoder      string `json:"default_encoder"`
 	HardwareAccel       *bool  `json:"hardware_accel"`
 	MaxParallelTasks    int    `json:"max_parallel_tasks"`
+	LeftDrawerPinned    bool   `json:"left_drawer_pinned,omitempty"`
+	RightDrawerPinned   bool   `json:"right_drawer_pinned,omitempty"`
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -249,6 +251,14 @@ func updateSourceKeyFromLabel(label string) string {
 }
 
 func (a *AppState) currentAppSettings() AppSettings {
+	leftPinned := false
+	if a.QueueDrawerPinned != nil {
+		leftPinned = a.QueueDrawerPinned.Peek()
+	}
+	rightPinned := false
+	if a.RightDrawerPinned != nil {
+		rightPinned = a.RightDrawerPinned.Peek()
+	}
 	return AppSettings{
 		Theme:               normalizeThemeKey(a.ThemeSetting.Peek()),
 		DefaultOutputDir:    strings.TrimSpace(a.DefaultOutputDir.Peek()),
@@ -257,6 +267,8 @@ func (a *AppState) currentAppSettings() AppSettings {
 		DefaultEncoder:      normalizeEncoderKey(a.DefaultEncoder.Peek()),
 		HardwareAccel:       boolPtr(a.HardwareAccelPref.Peek()),
 		MaxParallelTasks:    parseParallelTasksLabel(a.MaxParallelTasks.Peek()),
+		LeftDrawerPinned:    leftPinned,
+		RightDrawerPinned:   rightPinned,
 	}.normalized()
 }
 

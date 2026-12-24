@@ -8,7 +8,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	kkubai "github.com/mcxen/AcayCut/internal/kubaiicon/kubai"
-	kline "github.com/mcxen/AcayCut/internal/kubaiicon/line"
 	"github.com/mcxen/AcayCut/internal/media"
 )
 
@@ -44,12 +43,16 @@ func (a *AppState) renderPreviewStage() {
 		if info == nil || info.Width <= 0 || info.Height <= 0 || bounds.W <= 0 || bounds.H <= 0 {
 			return ui.Rect{}
 		}
-		pad := float32(0)
-		if a.Mode.Peek() == ModeCrop {
-			pad = 16
+		padSide := float32(12)
+		padTop := float32(12)
+		padBottom := float32(12)
+		if a.IsCropActivePeek() {
+			padSide = 18
+			padTop = 18
+			padBottom = 56
 		}
-		availW := bounds.W - pad*2
-		availH := bounds.H - pad*2
+		availW := bounds.W - padSide*2
+		availH := bounds.H - padTop - padBottom
 		if availW <= 0 || availH <= 0 {
 			return ui.Rect{}
 		}
@@ -59,8 +62,8 @@ func (a *AppState) renderPreviewStage() {
 		dw := float32(srcW * scale)
 		dh := float32(srcH * scale)
 		return ui.Rect{
-			X: bounds.X + (bounds.W-dw)/2,
-			Y: bounds.Y + (bounds.H-dh)/2,
+			X: bounds.X + padSide + (availW-dw)/2,
+			Y: bounds.Y + padTop + (availH-dh)/2,
 			W: dw,
 			H: dh,
 		}
@@ -266,7 +269,7 @@ func (a *AppState) renderPreviewStage() {
 	}
 
 	ui.Effect(func() {
-		if a.Mode.Get() == ModeCrop {
+		if a.IsCropActive() {
 			a.CropVersion.Get()
 			a.CropAspectIdx.Get()
 			a.VideoInfo.Get()
@@ -278,8 +281,24 @@ func (a *AppState) renderPreviewStage() {
 
 	ui.Box().Ref(&stageEl).Focusable().
 		Style(styleStage, s.Cursor(cursorSig)).
+		Draw(func(p *ui.Painter, r ui.Rect) {
+			p.Fill(r, colorCheckerA, 0)
+			const cell = float32(14)
+			cols := int(math.Ceil(float64(r.W / cell)))
+			rows := int(math.Ceil(float64(r.H / cell)))
+			for row := 0; row < rows; row++ {
+				y := r.Y + float32(row)*cell
+				h := min(cell, r.Y+r.H-y)
+				startCol := row % 2
+				for col := startCol; col < cols; col += 2 {
+					x := r.X + float32(col)*cell
+					w := min(cell, r.X+r.W-x)
+					p.Fill(ui.Rect{X: x, Y: y, W: w, H: h}, colorCheckerB, 0)
+				}
+			}
+		}).
 		OnPointerMove(func(x, y float32) {
-			if a.Mode.Peek() != ModeCrop || a.VideoInfo.Peek() == nil {
+			if !a.IsCropActivePeek() || a.VideoInfo.Peek() == nil {
 				cursorSig.Set(s.CursorDefault)
 				return
 			}
@@ -296,7 +315,7 @@ func (a *AppState) renderPreviewStage() {
 			cursorSig.Set(cursorForGesture(hitTestCrop(x, y, img, seg.Crop)))
 		}).
 		OnPointer(func(ev ui.PointerEvent) {
-			if a.Mode.Peek() != ModeCrop || a.VideoInfo.Peek() == nil {
+			if !a.IsCropActivePeek() || a.VideoInfo.Peek() == nil {
 				return
 			}
 			b := stageEl.Bounds()
@@ -316,6 +335,7 @@ func (a *AppState) renderPreviewStage() {
 				if !ok {
 					return
 				}
+				a.StopPlayback()
 				stageEl.Focus()
 				a.BeginEditTransaction()
 				dragging = true
@@ -352,7 +372,7 @@ func (a *AppState) renderPreviewStage() {
 			}
 		}).
 		OnKey(func(ev ui.KeyEvent) bool {
-			if a.Mode.Peek() != ModeCrop {
+			if !a.IsCropActivePeek() {
 				return false
 			}
 			info := a.VideoInfo.Peek()
@@ -385,7 +405,7 @@ func (a *AppState) renderPreviewStage() {
 				return false
 			}
 			if seg.Crop.IsFull() {
-				return true
+				return false
 			}
 			nx := clampF(seg.Crop.X+dx, 0, 1-seg.Crop.W)
 			ny := clampF(seg.Crop.Y+dy, 0, 1-seg.Crop.H)
@@ -394,7 +414,7 @@ func (a *AppState) renderPreviewStage() {
 			return true
 		}).
 		DrawOver(func(p *ui.Painter, r ui.Rect) {
-			if a.Mode.Peek() != ModeCrop {
+			if !a.IsCropActivePeek() {
 				return
 			}
 			info := a.VideoInfo.Peek()
@@ -410,7 +430,7 @@ func (a *AppState) renderPreviewStage() {
 			cr := cropToScreen(crop, img)
 
 			if !crop.IsFull() {
-				shade := s.RGBA(0, 0, 0, 0.58)
+				shade := s.RGBA(8, 10, 14, 0.58)
 				if cr.Y > img.Y {
 					p.Fill(ui.Rect{X: img.X, Y: img.Y, W: img.W, H: cr.Y - img.Y}, shade, 0)
 				}
@@ -425,7 +445,7 @@ func (a *AppState) renderPreviewStage() {
 				}
 			}
 
-			gridCol := s.RGBA(255, 255, 255, 0.42)
+			gridCol := s.RGBA(255, 255, 255, 0.30)
 			for i := 1; i < 3; i++ {
 				gx := cr.X + cr.W*float32(i)/3
 				gy := cr.Y + cr.H*float32(i)/3
@@ -433,23 +453,32 @@ func (a *AppState) renderPreviewStage() {
 				p.Line(cr.X, gy, cr.X+cr.W, gy, 1, gridCol)
 			}
 
-			p.Border(cr, s.RGB(255, 255, 255), 2, 1)
+			p.Border(cr, s.RGB(255, 255, 255), 1.8, 1)
 
-			handles := [8][2]float32{
+			// VidCrop-style crisp circular handles on corners + subtle edge midpoint dots
+			corners := [4][2]float32{
 				{cr.X, cr.Y},
-				{cr.X + cr.W/2, cr.Y},
 				{cr.X + cr.W, cr.Y},
-				{cr.X, cr.Y + cr.H/2},
-				{cr.X + cr.W, cr.Y + cr.H/2},
 				{cr.X, cr.Y + cr.H},
-				{cr.X + cr.W/2, cr.Y + cr.H},
 				{cr.X + cr.W, cr.Y + cr.H},
 			}
-			const hs = float32(9)
-			for _, h := range handles {
-				hr := ui.Rect{X: h[0] - hs/2, Y: h[1] - hs/2, W: hs, H: hs}
-				p.Fill(hr, s.RGB(255, 255, 255), 2.5)
-				p.Border(hr, s.RGBA(0, 0, 0, 0.25), 1, 2.5)
+			const cornerD = float32(10)
+			for _, h := range corners {
+				hr := ui.Rect{X: h[0] - cornerD/2, Y: h[1] - cornerD/2, W: cornerD, H: cornerD}
+				p.Fill(hr, s.RGB(255, 255, 255), 999)
+				p.Border(hr, s.RGBA(18, 22, 28, 0.72), 1.5, 999)
+			}
+			edges := [4][2]float32{
+				{cr.X + cr.W/2, cr.Y},
+				{cr.X, cr.Y + cr.H/2},
+				{cr.X + cr.W, cr.Y + cr.H/2},
+				{cr.X + cr.W/2, cr.Y + cr.H},
+			}
+			const edgeD = float32(7)
+			for _, h := range edges {
+				hr := ui.Rect{X: h[0] - edgeD/2, Y: h[1] - edgeD/2, W: edgeD, H: edgeD}
+				p.Fill(hr, s.RGBA(255, 255, 255, 0.92), 999)
+				p.Border(hr, s.RGBA(18, 22, 28, 0.55), 1, 999)
 			}
 
 			cw, ch := media.EffectiveCropSize(crop, *info)
@@ -458,7 +487,7 @@ func (a *AppState) renderPreviewStage() {
 			if ratioTag != "" {
 				badgeText += " · " + ratioTag
 			}
-			layout := p.ShapeText(badgeText, s.Of(s.FontSize(11), s.FontWeight(s.Semibold)), 0)
+			layout := p.ShapeText(badgeText, s.Of(s.FontSize(11), s.FontWeight(s.Semibold), styleTabular), 0)
 			bw := layout.Width + 16
 			bh := layout.Height + 8
 			bx := cr.X + 8
@@ -480,9 +509,9 @@ func (a *AppState) renderPreviewStage() {
 				).Children(func() {
 					kubaiLayered(kkubai.Film(), 44, kkubai.Soft, true, nil)
 					ui.Show(func() bool { return a.InputPath.Get() != "" }, func() {
-						ui.Text("正在读取视频元数据…").Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.RGBA(255, 255, 255, 0.85)))
+						ui.Text("正在读取视频元数据…").Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text))
 					}, func() {
-						ui.Text("拖入视频文件或点击打开").Style(s.FontSize(12), s.TextColor(s.RGBA(255, 255, 255, 0.55)))
+						ui.Text("拖入视频文件或点击打开").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 						ui.PrimaryButton("打开视频").Style(stylePrimaryCTA).OnClick(a.OpenVideoDialog)
 					})
 				})
@@ -491,14 +520,14 @@ func (a *AppState) renderPreviewStage() {
 					s.Width(s.Fill), s.Height(s.Fill),
 					s.Align(s.Center), s.Justify(s.Center),
 					s.Dynamic(func() s.Attr {
-						if a.Mode.Get() == ModeCrop {
-							return s.Padding(16)
+						if a.IsCropActive() {
+							return s.Padding(18, 18, 56, 18)
 						}
-						return s.Padding(0)
+						return s.Padding(12)
 					}),
 				).Children(func() {
 					videoPose := s.Dynamic(func() s.Attr {
-						if a.Mode.Get() == ModeCrop {
+						if a.IsCropActive() {
 							return s.Pose(s.Transform{})
 						}
 						seg, _, ok := a.SelectedSegmentTracked()
@@ -540,7 +569,7 @@ func (a *AppState) renderPreviewStage() {
 								s.Width(s.Fill), s.Height(s.Fill),
 								s.Align(s.Center), s.Justify(s.Center),
 							).Children(func() {
-								ui.Text("正在加载画面预览…").Style(s.FontSize(12), s.TextColor(s.RGBA(255, 255, 255, 0.55)))
+								ui.Text("正在加载画面预览…").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 							})
 						}, func() {
 							ui.Image(func() ui.ImageSource {
@@ -551,208 +580,114 @@ func (a *AppState) renderPreviewStage() {
 					})
 				})
 
-				ui.Show(func() bool { return a.Mode.Get() == ModeEdit }, func() {
+				// Contextual top-left pill only when actively previewing concatenated export result
+				ui.Show(func() bool {
+					return !a.IsCropActive() && a.RightDrawerGet() != DrawerCompress && a.PreviewResultMode.Get() && a.IsPlaying.Get()
+				}, func() {
 					ui.Row().PassThrough(true).Style(
 						s.Position(s.Absolute), s.Top(12), s.Left(12),
-						s.Padding(5, 11), s.Radius(999),
+						s.Padding(4, 10), s.Radius(999),
 						s.Background(colorStagePill),
 					).Children(func() {
 						ui.Text(func() string {
-							if a.PreviewResultMode.Get() && a.IsPlaying.Get() {
-								plan := a.EffectiveExportSegmentsTracked()
-								idx := a.PreviewSegIndex.Get()
-								if len(plan) > 0 && idx >= 0 && idx < len(plan) {
-									cur := plan[idx]
-									return fmt.Sprintf("预览结果 %d/%d · %s – %s", idx+1, len(plan), media.FormatShortTime(cur.Start), media.FormatShortTime(cur.End))
-								}
+							plan := a.EffectiveExportSegmentsTracked()
+							idx := a.PreviewSegIndex.Get()
+							if len(plan) > 0 && idx >= 0 && idx < len(plan) {
+								cur := plan[idx]
+								return fmt.Sprintf("预览结果 %d/%d · %s – %s", idx+1, len(plan), media.FormatShortTime(cur.Start), media.FormatShortTime(cur.End))
 							}
-							seg, _, ok := a.SelectedSegmentTracked()
-							if !ok {
-								return ""
-							}
-							return fmt.Sprintf("%s · %s – %s", seg.Name, media.FormatShortTime(seg.Start), media.FormatShortTime(seg.End))
-						}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.RGB(255, 255, 255)), s.SingleLine(true), styleTabular)
+							return "预览结果"
+						}).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.RGB(255, 255, 255)), s.SingleLine(true), styleTabular)
 					})
+				})
+
+				// Floating Crop Aspect Capsule overlaid cleanly at bottom center of the stage
+				ui.Show(a.IsCropActive, func() {
+					a.renderFloatingCropBar()
 				})
 			})
 		})
 }
 
-func (a *AppState) renderTransportBar() {
-	hasVideo := func() bool { return a.VideoInfo.Get() != nil }
+func (a *AppState) renderFloatingCropBar() {
+	presets := []struct {
+		idx   int
+		label string
+	}{
+		{0, "自由"},
+		{1, "原比例"},
+		{2, "16:9"},
+		{3, "4:3"},
+		{4, "1:1"},
+		{5, "9:16"},
+	}
 
 	ui.Row().Style(
-		s.Width(s.Fill),
-		s.Height(46),
-		s.Align(s.Center),
-		s.Justify(s.SpaceBetween),
-		s.Gap(12),
-	).Children(func() {
-		ui.Row().Style(s.Gap(4), s.Align(s.Baseline), s.MinWidth(176)).Children(func() {
-			ui.Text(func() string {
-				return media.FormatShortTime(a.Playhead.Get())
-			}).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), styleTabular)
-			ui.Text(func() string {
-				info := a.VideoInfo.Get()
-				if info == nil {
-					return "/ 00:00.000"
-				}
-				return "/ " + media.FormatShortTime(info.Duration)
-			}).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), styleTabular)
-		})
-
-		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-			ui.Show(func() bool { return a.Mode.Get() == ModeEdit }, func() {
-				skipBackHovered := ui.NewSignal(false)
-				ui.Button("").Label("跳转到起点").Tooltip("跳转到起点").
-					Disabled(func() bool { return !hasVideo() }).
-					Style(styleIconBtn).
-					OnHover(skipBackHovered.Set).
-					OnClick(func() {
-						if seg, _, ok := a.SelectedSegment(); ok {
-							a.StopPlayback()
-							a.Seek(seg.Start)
-						}
-					}).Children(func() {
-					kubaiLine(kline.SkipBack(), 16, withLineHovered(skipBackHovered))
-				})
-			})
-
-			prevHovered := ui.NewSignal(false)
-			ui.Button("").Label("上一帧").Tooltip("上一帧 (←) · 上一关键帧 (Alt+←)").
-				Disabled(func() bool { return !hasVideo() }).
-				Style(styleIconBtn).
-				OnHover(prevHovered.Set).
-				OnClick(func() { a.StepFrame(false) }).
+		s.Position(s.Absolute), s.Bottom(10), s.Left(8), s.Right(8),
+		s.Justify(s.Center), s.ZIndex(10),
+	).PassThrough(true).Children(func() {
+		ui.Row().Style(
+			s.MaxWidth(s.Fill), s.Wrap(true), s.Justify(s.Center),
+			s.Padding(4, 6), s.Gap(2), s.Align(s.Center), s.Radius(14),
+			s.Background(s.RGBA(18, 21, 28, 0.88)),
+			s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
+			s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.38)}),
+		).Children(func() {
+			aspectSeg := ui.SegmentedBase(a.CropAspectIdx)
+			aspectSeg.Group.Label("选区比例").
+				Style(s.Gap(2), s.Align(s.Center), s.Wrap(true), s.Justify(s.Center)).
+				OnChange(func() { a.ApplyAspectPreset(a.CropAspectIdx.Peek()) }).
 				Children(func() {
-					kubaiLine(kline.ChevronLeft(), 18, withLineHovered(prevHovered))
-				})
-
-			playHovered := ui.NewSignal(false)
-			ui.Button("").
-				Label(func() string {
-					if a.IsPlaying.Get() {
-						return "暂停"
+					for _, preset := range presets {
+						p := preset
+						aspectSeg.Segment().
+							Label(p.label).
+							Style(styleFloatingRatioBtn).
+							Children(func() { ui.Text(p.label).Style(s.NoWrap(true)) })
 					}
-					return "播放"
-				}).
-				Tooltip("播放 / 暂停 (空格 · J/K/L 变速)").
-				Disabled(func() bool { return !hasVideo() }).
-				Style(stylePlayBtn).
-				OnHover(playHovered.Set).
-				OnClick(a.TogglePlayback).
+				})
+
+			ui.Box().Style(s.Width(1), s.Height(14), s.Background(s.RGBA(255, 255, 255, 0.18)), s.Margin(0, 3))
+
+			ui.Button("").Label("自动去黑边").Tooltip("自动检测黑边并生成可视化裁剪选区").
+				Disabled(func() bool { return a.DetectingCrop.Get() }).
+				Style(styleFloatingRatioBtn).
+				OnClick(a.AutoDetectCrop).
 				Children(func() {
-					ui.Show(a.IsPlaying, func() {
-						kubaiLineFill(kline.Pause(), 18, withLineHovered(playHovered), withLineColor(s.Palette.AccentText))
-					}, func() {
-						kubaiLineFill(kline.Play(), 18, withLineHovered(playHovered), withLineColor(s.Palette.AccentText))
-					})
-				})
-
-			nextHovered := ui.NewSignal(false)
-			ui.Button("").Label("下一帧").Tooltip("下一帧 (→) · 下一关键帧 (Alt+→)").
-				Disabled(func() bool { return !hasVideo() }).
-				Style(styleIconBtn).
-				OnHover(nextHovered.Set).
-				OnClick(func() { a.StepFrame(true) }).
-				Children(func() {
-					kubaiLine(kline.ChevronRight(), 18, withLineHovered(nextHovered))
-				})
-
-			ui.Show(func() bool { return a.Mode.Get() == ModeEdit }, func() {
-				skipFwdHovered := ui.NewSignal(false)
-				ui.Button("").Label("跳转到终点").Tooltip("跳转到终点").
-					Disabled(func() bool { return !hasVideo() }).
-					Style(styleIconBtn).
-					OnHover(skipFwdHovered.Set).
-					OnClick(func() {
-						if seg, _, ok := a.SelectedSegment(); ok {
-							a.StopPlayback()
-							a.Seek(seg.End)
+					ui.Text(func() string {
+						if a.DetectingCrop.Get() {
+							return "检测中…"
 						}
-					}).Children(func() {
-					kubaiLine(kline.SkipForward(), 16, withLineHovered(skipFwdHovered))
+						return "去黑边"
+					}).Style(s.NoWrap(true))
 				})
 
-				stopHovered := ui.NewSignal(false)
-				ui.Button("").Label("停止播放").Tooltip("停止").
-					Disabled(func() bool { return !hasVideo() }).
-					Style(styleIconBtn).
-					OnHover(stopHovered.Set).
-					OnClick(func() {
-						a.StopPlayback()
-						if seg, _, ok := a.SelectedSegment(); ok {
-							a.Seek(seg.Start)
-						}
-					}).Children(func() {
-					kubaiLineFill(kline.Stop(), 13, withLineHovered(stopHovered))
-				})
-			})
-		})
-
-		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Justify(s.End), s.MinWidth(176)).Children(func() {
-			ui.Show(func() bool { return a.Mode.Get() == ModeCrop }, func() {
-				ui.Text(func() string {
-					info := a.VideoInfo.Get()
-					if info == nil {
-						return ""
+			ui.Button("重置").Label("重置选区").Tooltip("重置选区为完整画面").
+				Disabled(func() bool {
+					if a.DetectingCrop.Get() || a.ExportRunning.Get() {
+						return true
 					}
 					seg, _, ok := a.SelectedSegmentTracked()
-					if !ok {
-						return fmt.Sprintf("源画面 %d × %d", info.Width, info.Height)
-					}
-					cw, ch := media.EffectiveCropSize(seg.Crop, *info)
-					return fmt.Sprintf("源画面 %d × %d · 选区 %d × %d", info.Width, info.Height, cw, ch)
-				}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoWrap(true), styleTabular)
-			}, func() {
-				repeatHovered := ui.NewSignal(false)
-				ui.Button("").
-					Label("循环播放").
-					Tooltip("循环播放").
-					Style(styleIconBtn, s.When(a.LoopSegment, s.Of(
-						s.Background(s.Palette.Selection),
-						s.TextColor(s.Palette.Accent),
-					))).
-					OnHover(repeatHovered.Set).
-					OnClick(func() { a.LoopSegment.Set(!a.LoopSegment.Peek()) }).
-					Children(func() {
-						kubaiLine(kline.Repeat(), 16,
-							withLineHovered(repeatHovered),
-							withLineColorFunc(func() s.Color {
-								if a.LoopSegment.Get() {
-									return s.Palette.Accent
-								}
-								return s.Palette.Text
-							}),
-						)
-					})
+					return !ok || seg.Crop.IsFull()
+				}).
+				Style(styleFloatingRatioBtn).
+				OnClick(a.ResetCrop)
 
-				muteHovered := ui.NewSignal(false)
-				ui.Button("").
-					Label(func() string {
-						if a.Muted.Get() {
-							return "取消静音"
-						}
-						return "静音"
-					}).
-					Tooltip(func() string {
-						if a.Muted.Get() {
-							return "取消静音"
-						}
-						return "静音"
-					}).
-					Style(styleIconBtn, s.When(a.Muted, s.Of(
-						s.Background(s.Palette.Selection),
-						s.TextColor(s.Palette.Accent),
-					))).
-					OnHover(muteHovered.Set).
-					OnClick(a.ToggleMute).
-					Children(func() {
-						ui.Show(a.Muted, func() {
-							kubaiLine(kline.VolumeX(), 16, withLineHovered(muteHovered), withLineColor(s.Palette.Accent))
-						}, func() {
-							kubaiLine(kline.Volume2(), 16, withLineHovered(muteHovered))
-						})
+			ui.Show(func() bool { return len(a.Assets.Get()) > 1 }, func() {
+				ui.Box().Style(s.Width(1), s.Height(14), s.Background(s.RGBA(255, 255, 255, 0.18)), s.Margin(0, 3))
+				ui.Button(func() string {
+					if a.SharedCrop.Get() {
+						return "已同步"
+					}
+					return "同步比例"
+				}).Label("同步裁剪比例到其他视频").Tooltip("将当前裁剪比例同步适配到队列中的其他视频").
+					Style(
+						styleFloatingRatioBtn,
+						s.When(a.SharedCrop, s.Of(s.Background(s.Palette.Accent.Alpha(0.32)), s.TextColor(s.RGB(255, 255, 255)))),
+					).
+					OnClick(func() {
+						a.SharedCrop.Set(!a.SharedCrop.Peek())
+						a.SyncCropNow()
 					})
 			})
 		})

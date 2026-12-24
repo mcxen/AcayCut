@@ -33,6 +33,15 @@ const (
 	ModeSlim     Mode = "slim"
 )
 
+type RightDrawerKind string
+
+const (
+	DrawerNone     RightDrawerKind = ""
+	DrawerSegments RightDrawerKind = "segments"
+	DrawerCompress RightDrawerKind = "compress"
+	DrawerSlim     RightDrawerKind = "slim"
+)
+
 type FilmFrame struct {
 	At  float64
 	Bmp *ui.Bitmap
@@ -114,9 +123,14 @@ type AppState struct {
 	settingsWin *mygo.Window
 	ctx         *ui.Context
 
-	Mode            *ui.Signal[Mode]
-	ModeIdx         *ui.Signal[int]
-	InputPath       *ui.Signal[string]
+	Mode              *ui.Signal[Mode]
+	ModeIdx           *ui.Signal[int]
+	QueueDrawerOpen   *ui.Signal[bool]
+	QueueDrawerPinned *ui.Signal[bool]
+	CropOverlayOpen   *ui.Signal[bool]
+	RightDrawer       *ui.Signal[RightDrawerKind]
+	RightDrawerPinned *ui.Signal[bool]
+	InputPath         *ui.Signal[string]
 	OutputDirectory *ui.Signal[string]
 	VideoInfo       *ui.Signal[*media.VideoInfo]
 	StatusText      *ui.Signal[string]
@@ -268,7 +282,9 @@ type AppState struct {
 
 func NewAppState(win *mygo.Window) *AppState {
 	cfg := LoadAppSettings()
-	ApplyThemeSetting(cfg.Theme)
+	if win != nil {
+		ApplyThemeSetting(cfg.Theme)
+	}
 
 	initExportFormat := "MP4"
 	initCompFormat := "MP4"
@@ -284,10 +300,15 @@ func NewAppState(win *mygo.Window) *AppState {
 	updateSource := appupdater.LoadSource()
 
 	a := &AppState{
-		win:             win,
-		Mode:            ui.NewSignal(ModeEdit),
-		ModeIdx:         ui.NewSignal(0),
-		InputPath:       ui.NewSignal(""),
+		win:               win,
+		Mode:              ui.NewSignal(ModeEdit),
+		ModeIdx:           ui.NewSignal(0),
+		QueueDrawerOpen:   ui.NewSignal(false),
+		QueueDrawerPinned: ui.NewSignal(cfg.LeftDrawerPinned),
+		CropOverlayOpen:   ui.NewSignal(false),
+		RightDrawer:       ui.NewSignal(DrawerNone),
+		RightDrawerPinned: ui.NewSignal(cfg.RightDrawerPinned),
+		InputPath:         ui.NewSignal(""),
 		OutputDirectory: ui.NewSignal(cfg.DefaultOutputDir),
 		VideoInfo:       ui.NewSignalFunc[*media.VideoInfo](nil, nil),
 		StatusText:      ui.NewSignal(""),
@@ -679,6 +700,9 @@ func (a *AppState) AddVideoAssets(paths []string) {
 	if firstNew != 0 {
 		a.Assets.Set(assets)
 		a.Tasks.Set(tasks)
+		if len(assets) > 1 && a.QueueDrawerOpen != nil {
+			a.QueueDrawerOpen.Set(true)
+		}
 		a.ActivateAsset(firstNew)
 		return
 	}
@@ -1426,15 +1450,180 @@ func (a *AppState) SetModeByIndex(idx int) {
 	a.SetMode(indexToMode(idx))
 }
 
+func (a *AppState) RightDrawerGet() RightDrawerKind {
+	if a.RightDrawer == nil {
+		return DrawerNone
+	}
+	return a.RightDrawer.Get()
+}
+
+func (a *AppState) RightDrawerPeek() RightDrawerKind {
+	if a.RightDrawer == nil {
+		return DrawerNone
+	}
+	return a.RightDrawer.Peek()
+}
+
+func (a *AppState) IsCropActive() bool {
+	if a.CropOverlayOpen == nil || !a.CropOverlayOpen.Get() {
+		return false
+	}
+	rd := a.RightDrawerGet()
+	return rd != DrawerCompress && rd != DrawerSlim
+}
+
+func (a *AppState) IsCropActivePeek() bool {
+	if a.CropOverlayOpen == nil || !a.CropOverlayOpen.Peek() {
+		return false
+	}
+	rd := a.RightDrawerPeek()
+	return rd != DrawerCompress && rd != DrawerSlim
+}
+
+func (a *AppState) ToggleQueueDrawer() {
+	if a.QueueDrawerOpen == nil {
+		return
+	}
+	a.QueueDrawerOpen.Set(!a.QueueDrawerOpen.Peek())
+}
+
+func (a *AppState) ToggleQueueDrawerPinned() {
+	if a.QueueDrawerPinned == nil {
+		return
+	}
+	a.QueueDrawerPinned.Set(!a.QueueDrawerPinned.Peek())
+	a.persistSettings()
+}
+
+func (a *AppState) ToggleRightDrawerPinned() {
+	if a.RightDrawerPinned == nil {
+		return
+	}
+	a.RightDrawerPinned.Set(!a.RightDrawerPinned.Peek())
+	a.persistSettings()
+}
+
+func (a *AppState) ToggleCropOverlay() {
+	if a.CropOverlayOpen == nil {
+		return
+	}
+	rd := a.RightDrawerPeek()
+	if rd == DrawerCompress || rd == DrawerSlim {
+		a.SetMode(ModeCrop)
+		return
+	}
+	next := !a.CropOverlayOpen.Peek()
+	a.CropOverlayOpen.Set(next)
+	if next {
+		a.Mode.Set(ModeCrop)
+		a.ModeIdx.Set(modeToIndex(ModeCrop))
+		a.ensureEditMediaLoaded()
+		a.CropVersion.Update(func(v int) int { return v + 1 })
+	} else {
+		a.Mode.Set(ModeEdit)
+		a.ModeIdx.Set(modeToIndex(ModeEdit))
+	}
+}
+
+func (a *AppState) ToggleRightDrawer(kind RightDrawerKind) {
+	if a.RightDrawer == nil {
+		return
+	}
+	if a.RightDrawer.Peek() == kind {
+		a.RightDrawer.Set(DrawerNone)
+		if kind == DrawerCompress || kind == DrawerSlim {
+			a.SlimConfirmOpen.Set(false)
+			if a.CropOverlayOpen != nil && a.CropOverlayOpen.Peek() {
+				a.Mode.Set(ModeCrop)
+				a.ModeIdx.Set(modeToIndex(ModeCrop))
+			} else {
+				a.Mode.Set(ModeEdit)
+				a.ModeIdx.Set(modeToIndex(ModeEdit))
+			}
+			a.ensureEditMediaLoaded()
+		}
+		return
+	}
+	switch kind {
+	case DrawerCompress:
+		a.SetMode(ModeCompress)
+	case DrawerSlim:
+		a.SetMode(ModeSlim)
+	case DrawerSegments:
+		a.RightDrawer.Set(DrawerSegments)
+		if a.Mode.Peek() == ModeCompress || a.Mode.Peek() == ModeSlim {
+			a.SlimConfirmOpen.Set(false)
+			if a.CropOverlayOpen != nil && a.CropOverlayOpen.Peek() {
+				a.Mode.Set(ModeCrop)
+				a.ModeIdx.Set(modeToIndex(ModeCrop))
+			} else {
+				a.Mode.Set(ModeEdit)
+				a.ModeIdx.Set(modeToIndex(ModeEdit))
+			}
+			a.ensureEditMediaLoaded()
+		}
+	default:
+		a.RightDrawer.Set(DrawerNone)
+	}
+}
+
+func (a *AppState) CloseOverlayDrawers() {
+	if a.QueueDrawerOpen != nil && a.QueueDrawerOpen.Peek() && (a.QueueDrawerPinned == nil || !a.QueueDrawerPinned.Peek()) {
+		a.QueueDrawerOpen.Set(false)
+	}
+	if a.RightDrawer != nil && a.RightDrawer.Peek() != DrawerNone && (a.RightDrawerPinned == nil || !a.RightDrawerPinned.Peek()) {
+		prev := a.RightDrawer.Peek()
+		a.RightDrawer.Set(DrawerNone)
+		if prev == DrawerCompress || prev == DrawerSlim {
+			a.SlimConfirmOpen.Set(false)
+			if a.CropOverlayOpen != nil && a.CropOverlayOpen.Peek() {
+				a.Mode.Set(ModeCrop)
+				a.ModeIdx.Set(modeToIndex(ModeCrop))
+			} else {
+				a.Mode.Set(ModeEdit)
+				a.ModeIdx.Set(modeToIndex(ModeEdit))
+			}
+			a.ensureEditMediaLoaded()
+		}
+	}
+}
+
 func (a *AppState) SetMode(m Mode) {
 	idx := modeToIndex(m)
 	if a.ModeIdx.Peek() != idx {
 		a.ModeIdx.Set(idx)
 	}
+	switch m {
+	case ModeEdit:
+		if a.RightDrawer != nil && (a.RightDrawer.Peek() == DrawerCompress || a.RightDrawer.Peek() == DrawerSlim) {
+			a.RightDrawer.Set(DrawerNone)
+		}
+		if a.CropOverlayOpen != nil {
+			a.CropOverlayOpen.Set(false)
+		}
+	case ModeCrop:
+		if a.RightDrawer != nil && (a.RightDrawer.Peek() == DrawerCompress || a.RightDrawer.Peek() == DrawerSlim) {
+			a.RightDrawer.Set(DrawerNone)
+		}
+		if a.CropOverlayOpen != nil {
+			a.CropOverlayOpen.Set(true)
+		}
+	case ModeCompress:
+		if a.RightDrawer != nil {
+			a.RightDrawer.Set(DrawerCompress)
+		}
+	case ModeSlim:
+		if a.RightDrawer != nil {
+			a.RightDrawer.Set(DrawerSlim)
+		}
+	}
 	if a.Mode.Peek() == m {
+		if m == ModeCrop {
+			a.CropVersion.Update(func(v int) int { return v + 1 })
+		}
 		return
 	}
-	if m == ModeCrop || m == ModeCompress || m == ModeSlim {
+	if m == ModeCompress || m == ModeSlim {
 		a.StopPlayback()
 	}
 	if m != ModeSlim {

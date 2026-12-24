@@ -8,16 +8,21 @@ import (
 )
 
 var (
-	colorCanvasBg      = s.LightDark(s.Hex("#F5F6F8"), s.Hex("#14161A"))
-	colorHeaderBg      = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#1B1E24"))
-	colorHeaderVibrant = s.LightDark(s.RGBA(255, 255, 255, 0.72), s.RGBA(27, 30, 36, 0.68))
-	colorCardBg        = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#1D2026"))
-	colorCardSubBg     = s.LightDark(s.Hex("#F2F4F7"), s.Hex("#262A33"))
+	colorCanvasBg      = s.LightDark(s.Hex("#F3F5F8"), s.Hex("#14171E"))
+	colorHeaderBg      = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#1B1F27"))
+	colorHeaderVibrant = s.LightDark(s.RGBA(255, 255, 255, 0.80), s.RGBA(24, 28, 36, 0.78))
+	colorDrawerBg      = s.LightDark(s.Hex("#F8FAFC"), s.Hex("#1A1D25"))
+	colorCardBg        = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#222630"))
+	colorCardSubBg     = s.LightDark(s.Hex("#F2F4F7"), s.Hex("#2A2F3B"))
 	colorSegTrackBg    = s.LightDark(s.Hex("#EEF0F4"), s.Hex("#252932"))
 	colorSegPillBg     = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#343A46"))
-	colorStageBg       = s.Hex("#0B0D12")
-	colorStagePill     = s.RGBA(14, 17, 23, 0.72)
+	colorStageBg       = s.LightDark(s.Hex("#E7EAF0"), s.Hex("#13161D"))
+	colorCheckerA      = s.LightDark(s.Hex("#E7EAF0"), s.Hex("#14171F"))
+	colorCheckerB      = s.LightDark(s.Hex("#EEF1F6"), s.Hex("#1B1F29"))
+	colorStagePill     = s.RGBA(14, 17, 23, 0.78)
 	colorPlayhead      = s.Hex("#EF4444")
+	colorTrimYellow    = s.Hex("#FACC15")
+	colorTrimYellowInk = s.RGBA(27, 23, 5, 0.62)
 	colorRowActive     = s.LightDark(s.Hex("#EEF5FF"), s.Hex("#1C2C45"))
 	colorSubtleText    = s.Palette.TextMuted
 )
@@ -29,6 +34,12 @@ var (
 		Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: easeOutStrong},
 		Pose:      true,
 		Colors:    true,
+	}
+
+	trDrawer = &ui.Transition{
+		Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: easeOutStrong},
+		Opacity:   true,
+		Pose:      true,
 	}
 
 	trRow = &ui.Transition{
@@ -55,9 +66,9 @@ var (
 
 	styleHeader = s.Of(
 		s.Width(s.Fill),
-		s.Height(56),
-		s.Padding(0, 16),
-		s.Gap(12),
+		s.Height(44),
+		s.Padding(0, 12),
+		s.Gap(10),
 		s.Align(s.Center),
 		s.Background(colorHeaderBg),
 		s.BorderWidth(0, 0, 1, 0),
@@ -66,9 +77,9 @@ var (
 
 	styleFooter = s.Of(
 		s.Width(s.Fill),
-		s.MinHeight(60),
-		s.Padding(7, 16),
-		s.Gap(10),
+		s.Height(48),
+		s.Padding(0, 12),
+		s.Gap(8),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
 		s.Background(colorHeaderBg),
@@ -77,7 +88,7 @@ var (
 	)
 
 	styleExportRing = s.Of(
-		s.Width(44), s.Height(44),
+		s.Width(36), s.Height(36),
 		s.NoShrink(true),
 		s.Background(s.Transparent),
 		s.Align(s.Center), s.Justify(s.Center),
@@ -85,7 +96,7 @@ var (
 
 	styleCancelExport = s.Of(
 		stylePillButton,
-		s.Width(108), s.Height(34),
+		s.Width(96), s.Height(30),
 		s.NoShrink(true), s.Justify(s.Center), s.Gap(4),
 		s.Hover(s.Background(s.Palette.Danger.Alpha(0.08)), s.BorderColor(s.Palette.Danger.Alpha(0.4)), s.TextColor(s.Palette.Danger)),
 		s.Pressed(s.Background(s.Palette.Danger.Alpha(0.15))),
@@ -95,16 +106,142 @@ var (
 		s.Width(s.Fill),
 		s.Grow(1),
 		s.MinHeight(0),
-		s.Padding(12, 16),
-		s.Gap(14),
-		s.Align(s.Stretch),
+		s.Overflow(s.Clip),
+	)
+
+	styleDrawerLeft = s.Of(
+		s.Width(264),
+		s.Height(s.Fill),
+		s.NoShrink(true),
+		s.Background(colorDrawerBg),
+		s.BorderWidth(0, 1, 0, 0),
+		s.BorderColor(s.Palette.Border),
+	)
+
+	styleDrawerLeftOverlay = s.Of(
+		styleDrawerLeft,
+		s.Position(s.Absolute),
+		s.Top(0), s.Bottom(0), s.Left(0),
+		s.ZIndex(20),
+		s.Shadow(s.BoxShadow{X: 6, Blur: 24, Color: s.RGBA(0, 0, 0, 0.28)}),
+		s.Enter(s.Opacity(0), s.X(-24)),
+		s.Exit(s.Opacity(0), s.X(-24)),
+		ui.Animate(trDrawer),
+	)
+
+	styleDrawerRight = s.Of(
+		s.Width(332),
+		s.Height(s.Fill),
+		s.NoShrink(true),
+		s.Background(colorDrawerBg),
+		s.BorderWidth(0, 0, 0, 1),
+		s.BorderColor(s.Palette.Border),
+	)
+
+	styleDrawerRightOverlay = s.Of(
+		styleDrawerRight,
+		s.Position(s.Absolute),
+		s.Top(0), s.Bottom(0), s.Right(0),
+		s.ZIndex(20),
+		s.Shadow(s.BoxShadow{X: -6, Blur: 24, Color: s.RGBA(0, 0, 0, 0.28)}),
+		s.Enter(s.Opacity(0), s.X(24)),
+		s.Exit(s.Opacity(0), s.X(24)),
+		ui.Animate(trDrawer),
+	)
+
+	styleDrawerHeader = s.Of(
+		s.Width(s.Fill),
+		s.Height(40),
+		s.Padding(0, 12),
+		s.Gap(8),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.BorderWidth(0, 0, 1, 0),
+		s.BorderColor(s.Palette.Border),
+		s.NoShrink(true),
+	)
+
+	styleBottomIconBtn = s.Of(
+		s.Width(28),
+		s.Height(28),
+		s.Padding(0),
+		s.Radius(7),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(s.Transparent),
+		s.BorderWidth(1),
+		s.BorderColor(s.Transparent),
+		s.TextColor(s.Palette.Text),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+		s.Pressed(s.Background(s.Palette.SurfacePressed), s.Scale(0.95)),
+		s.Disabled(s.Cursor(s.CursorDefault)),
+		ui.Animate(trPress),
+	)
+
+	styleToolBtn = s.Of(
+		s.Height(28),
+		s.Padding(0, 9),
+		s.Gap(5),
+		s.Align(s.Center),
+		s.Radius(7),
+		s.FontSize(12),
+		s.FontWeight(s.Medium),
+		s.Background(s.Transparent),
+		s.BorderWidth(1),
+		s.BorderColor(s.Transparent),
+		s.TextColor(s.Palette.Text),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+		s.Pressed(s.Background(s.Palette.SurfacePressed), s.Scale(0.97)),
+		s.Disabled(s.Cursor(s.CursorDefault)),
+		ui.Animate(trPress),
+	)
+
+	styleToolBtnActive = s.Of(
+		s.Background(colorRowActive),
+		s.BorderColor(s.Palette.Accent.Alpha(0.45)),
+		s.TextColor(s.Palette.Accent),
+		s.FontWeight(s.Semibold),
+		s.Hover(s.Background(colorRowActive), s.BorderColor(s.Palette.Accent.Alpha(0.65)), s.TextColor(s.Palette.Accent)),
+	)
+
+	styleFloatingCapsule = s.Of(
+		s.Position(s.Absolute),
+		s.Bottom(12),
+		s.ZIndex(10),
+		s.Padding(4, 6),
+		s.Gap(3),
+		s.Align(s.Center),
+		s.Radius(999),
+		s.Background(s.RGBA(18, 21, 28, 0.86)),
+		s.BorderWidth(1),
+		s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
+		s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.36)}),
+	)
+
+	styleFloatingRatioBtn = s.Of(
+		s.Padding(4, 9),
+		s.Gap(4),
+		s.Align(s.Center),
+		s.Radius(999),
+		s.Background(s.Transparent),
+		s.BorderWidth(0),
+		s.FontSize(11),
+		s.FontWeight(s.Medium),
+		s.TextColor(s.RGBA(226, 232, 240, 0.90)),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14)), s.TextColor(s.RGB(255, 255, 255))),
+		s.Pressed(s.Scale(0.96)),
+		s.Checked(s.Background(s.Palette.Accent), s.TextColor(s.RGB(255, 255, 255))),
+		ui.Animate(trPress),
 	)
 
 	styleCard = s.Of(
 		s.Width(s.Fill),
-		s.Padding(12),
+		s.Padding(11),
 		s.Gap(8),
-		s.Radius(12),
+		s.Radius(10),
 		s.Background(colorCardBg),
 		s.BorderWidth(1),
 		s.BorderColor(s.Palette.Border),
@@ -112,16 +249,16 @@ var (
 
 	styleCardCompact = s.Of(
 		s.Width(s.Fill),
-		s.Padding(10, 12),
+		s.Padding(9, 11),
 		s.Gap(6),
-		s.Radius(12),
+		s.Radius(10),
 		s.Background(colorCardBg),
 		s.BorderWidth(1),
 		s.BorderColor(s.Palette.Border),
 	)
 
 	styleSectionTitle = s.Of(
-		s.FontSize(12),
+		s.FontSize(11),
 		s.FontWeight(s.Semibold),
 		s.TextColor(colorSubtleText),
 	)
@@ -143,41 +280,9 @@ var (
 	styleStage = s.Of(
 		s.Width(s.Fill),
 		s.Grow(1),
-		s.MinHeight(240),
-		s.Radius(14),
+		s.MinHeight(220),
 		s.Background(colorStageBg),
 		s.Overflow(s.Clip),
-	)
-
-	styleSegTrack = s.Of(
-		s.Padding(3),
-		s.Gap(2),
-		s.Radius(999),
-		s.Background(colorSegTrackBg),
-		s.BorderWidth(1),
-		s.BorderColor(s.Palette.Border),
-		s.Align(s.Center),
-	)
-
-	styleSegTab = s.Of(
-		s.Padding(5, 14),
-		s.Gap(6),
-		s.Align(s.Center),
-		s.Radius(999),
-		s.Background(s.Transparent),
-		s.BorderWidth(0),
-		s.FontSize(13),
-		s.FontWeight(s.Medium),
-		s.TextColor(s.Palette.TextMuted),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.TextColor(s.Palette.Text)),
-		s.Pressed(s.Scale(0.97)),
-		s.Checked(
-			s.Background(colorSegPillBg),
-			s.TextColor(s.Palette.Text),
-			s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: s.RGBA(0, 0, 0, 0.10)}),
-		),
-		ui.Animate(trPress),
 	)
 
 	stylePillButton = s.Of(
@@ -206,15 +311,6 @@ var (
 		s.Pressed(s.Background(s.Palette.AccentPressed), s.Scale(0.97)),
 	)
 
-	styleAspectPill = s.Of(
-		stylePillButton,
-		s.Checked(
-			s.Background(s.Palette.Accent),
-			s.BorderColor(s.Palette.Accent),
-			s.TextColor(s.Palette.AccentText),
-		),
-	)
-
 	styleIconBtn = s.Of(
 		s.Width(30),
 		s.Height(30),
@@ -233,8 +329,8 @@ var (
 	)
 
 	stylePlayBtn = s.Of(
-		s.Width(40),
-		s.Height(40),
+		s.Width(28),
+		s.Height(28),
 		s.Padding(0),
 		s.Radius(999),
 		s.Align(s.Center),
@@ -251,15 +347,22 @@ var (
 	)
 
 	stylePrimaryCTA = s.Of(
-		s.Padding(8, 18),
-		s.Gap(6),
+		s.Height(28),
+		s.Padding(0, 13),
+		s.Gap(5),
 		s.Align(s.Center),
-		s.Radius(999),
-		s.FontSize(13),
+		s.Radius(8),
+		s.FontSize(12),
 		s.FontWeight(s.Semibold),
 		s.Cursor(s.CursorPointer),
 		s.Pressed(s.Scale(0.97)),
-		s.Disabled(s.Cursor(s.CursorDefault)),
+		s.Disabled(
+			s.Cursor(s.CursorDefault),
+			s.Background(colorCardSubBg),
+			s.BorderWidth(1),
+			s.BorderColor(s.Palette.Border),
+			s.TextColor(s.Palette.TextMuted),
+		),
 		ui.Animate(trPress),
 	)
 
@@ -287,20 +390,20 @@ var (
 	)
 
 	styleInspectorCol = s.Of(
-		s.Width(344),
-		s.MinWidth(316),
-		s.MaxWidth(360),
+		s.Width(s.Fill),
+		s.MinWidth(296),
+		s.Grow(1),
 		s.Height(s.Fill),
-		s.NoShrink(true),
+		s.MinHeight(0),
 	)
 
 	styleQueuePanel = s.Of(
-		s.Width(252),
+		s.Width(s.Fill),
 		s.MinWidth(224),
-		s.MaxWidth(282),
+		s.Grow(1),
 		s.Height(s.Fill),
+		s.MinHeight(0),
 		s.Gap(10),
-		s.NoShrink(true),
 	)
 
 	styleQueueRow = s.Of(

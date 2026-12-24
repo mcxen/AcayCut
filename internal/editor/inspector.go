@@ -191,13 +191,13 @@ func (a *AppState) renderEditInspector() {
 				})
 
 				ui.Row().Style(styleSettingRow).Children(func() {
-					ui.Text("淡入 / 淡出").Style(s.FontSize(12))
+					ui.Text("淡入 / 淡出 (秒)").Style(s.FontSize(12))
 					ui.Row().Style(s.Gap(6), s.Width(138)).Children(func() {
-						ui.TextInput(a.FadeInInput).Label("淡入秒数").Placeholder("0").
+						ui.TextInput(a.FadeInInput).Label("淡入秒数").Tooltip("淡入时长（秒）").Placeholder("入(s)").
 							Disabled(func() bool { return !hasVideo() }).
 							Style(s.Grow(1), s.MinWidth(0)).
 							OnChange(a.ApplySegmentSettings)
-						ui.TextInput(a.FadeOutInput).Label("淡出秒数").Placeholder("0").
+						ui.TextInput(a.FadeOutInput).Label("淡出秒数").Tooltip("淡出时长（秒）").Placeholder("出(s)").
 							Disabled(func() bool { return !hasVideo() }).
 							Style(s.Grow(1), s.MinWidth(0)).
 							OnChange(a.ApplySegmentSettings)
@@ -207,16 +207,22 @@ func (a *AppState) renderEditInspector() {
 				ui.Row().Style(styleSettingRow).Children(func() {
 					ui.Text("画面裁剪").Style(s.FontSize(12))
 					cropEntryHovered := ui.NewSignal(false)
-					ui.Button("").Label("画面裁剪").Tooltip("画面裁剪").
+					ui.Button("").Label("画面裁剪").Tooltip("在视频画面上直接拖拽框选裁剪区域 (Cmd/Ctrl+2)").
 						Disabled(func() bool { return !hasVideo() }).
-						Style(stylePillButton, s.Padding(4, 10), s.Gap(4)).
+						Style(
+							stylePillButton, s.Padding(4, 10), s.Gap(4),
+							s.When(a.IsCropActive, styleToolBtnActive),
+						).
 						OnHover(cropEntryHovered.Set).
-						OnClick(func() { a.SetMode(ModeCrop) }).
+						OnClick(a.ToggleCropOverlay).
 						Children(func() {
 							ui.Text(func() string {
 								info := a.VideoInfo.Get()
 								seg, _, ok := a.SelectedSegmentTracked()
 								if info == nil || !ok || seg.Crop.IsFull() {
+									if a.IsCropActive() {
+										return "选区已开启"
+									}
 									return "完整画面"
 								}
 								w, h := media.EffectiveCropSize(seg.Crop, *info)
@@ -338,6 +344,71 @@ func (a *AppState) renderEditInspector() {
 					})
 				})
 			})
+
+			if a.TimelineZoom != nil {
+				ui.Column().Style(styleCard, s.Gap(6)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
+						ui.Text("时间轴缩放").Style(styleSectionTitle)
+						ui.Text(func() string {
+							return fmt.Sprintf("%.1f×", a.TimelineZoom.Get())
+						}).Style(styleMutedSmall, styleTabular)
+					})
+					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+						zoomOutHovered := ui.NewSignal(false)
+						ui.Button("").Label("缩小时间轴").Tooltip("缩小时间轴").
+							Disabled(func() bool { return !hasVideo() || a.TimelineZoom.Get() <= 1.01 }).
+							Style(styleIconBtn, s.Width(24), s.Height(24)).
+							OnHover(zoomOutHovered.Set).
+							OnClick(func() { a.TimelineZoom.Set(clampF(a.TimelineZoom.Peek()/1.5, 1, 10)) }).
+							Children(func() { kubaiLine(kline.ZoomOut(), 13, withLineHovered(zoomOutHovered)) })
+
+						ui.Slider(a.TimelineZoom, 1, 10).Label("时间轴缩放").
+							Disabled(func() bool { return !hasVideo() }).
+							Style(s.Grow(1))
+
+						zoomInHovered := ui.NewSignal(false)
+						ui.Button("").Label("放大时间轴").Tooltip("放大时间轴").
+							Disabled(func() bool { return !hasVideo() || a.TimelineZoom.Get() >= 9.99 }).
+							Style(styleIconBtn, s.Width(24), s.Height(24)).
+							OnHover(zoomInHovered.Set).
+							OnClick(func() { a.TimelineZoom.Set(clampF(a.TimelineZoom.Peek()*1.5, 1, 10)) }).
+							Children(func() { kubaiLine(kline.ZoomIn(), 13, withLineHovered(zoomInHovered)) })
+					})
+				})
+			}
+
+			if a.ExportMode != nil && a.ExportLayout != nil && a.ExportFormat != nil && a.ExportQuality != nil {
+				ui.Column().Style(styleCard, s.Gap(6)).Children(func() {
+					ui.Text("导出设置").Style(styleSectionTitle)
+					ui.Row().Style(styleSettingRow).Children(func() {
+						ui.Text("导出方式").Style(s.FontSize(12))
+						ui.Select(a.ExportMode, exportModeOptions).Label("导出方式").
+							Disabled(func() bool { return !hasVideo() }).
+							Style(s.Width(138)).
+							OnChange(a.OnExportSettingsChanged)
+					})
+					ui.Row().Style(styleSettingRow).Children(func() {
+						ui.Text("导出结构").Style(s.FontSize(12))
+						ui.Select(a.ExportLayout, exportLayoutOptions).Label("导出结构").
+							Disabled(func() bool { return !hasVideo() }).
+							Style(s.Width(138)).
+							OnChange(a.OnExportSettingsChanged)
+					})
+					ui.Row().Style(styleSettingRow).Children(func() {
+						ui.Text("输出格式").Style(s.FontSize(12))
+						ui.Select(a.ExportFormat, containerOptions).Label("输出格式").
+							Disabled(func() bool { return !hasVideo() }).
+							Style(s.Width(138)).
+							OnChange(a.OnExportSettingsChanged)
+					})
+					ui.Row().Style(styleSettingRow).Children(func() {
+						ui.Text("导出画质").Style(s.FontSize(12))
+						ui.Select(a.ExportQuality, exportQualityOptions).Label("导出画质").
+							Disabled(func() bool { return !hasVideo() || a.ExportMode.Get() == "快速复制" }).
+							Style(s.Width(138))
+					})
+				})
+			}
 		})
 	})
 }
@@ -425,153 +496,6 @@ func (a *AppState) renderBoundaryThumbCard(isStart bool) {
 	})
 }
 
-func (a *AppState) renderCropInspector() {
-	hasVideo := func() bool { return a.VideoInfo.Get() != nil }
-	presets := []struct {
-		idx   int
-		label string
-	}{
-		{0, "自由选区"},
-		{1, "原画面比例"},
-		{2, "16:9"},
-		{3, "4:3"},
-		{4, "1:1"},
-		{5, "9:16"},
-	}
-
-	ui.ScrollView().Style(styleInspectorCol).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.Padding(0, 2, 8, 0)).Children(func() {
-			ui.Column().Style(styleCard, s.Gap(10)).Children(func() {
-				ui.Text("选区比例").Style(styleSectionTitle)
-				aspectSeg := ui.SegmentedBase(a.CropAspectIdx)
-				aspectSeg.Group.Label("选区比例").
-					Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).
-					OnChange(func() { a.ApplyAspectPreset(a.CropAspectIdx.Peek()) }).
-					Children(func() {
-						for _, preset := range presets {
-							p := preset
-							aspectSeg.Segment().
-								Label(p.label).
-								Disabled(func() bool { return !hasVideo() }).
-								Style(styleAspectPill).
-								Children(func() { ui.Text(p.label).Style(s.NoWrap(true)) })
-						}
-					})
-				ui.Row().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-					autoCropHovered := ui.NewSignal(false)
-					ui.Button("").Label("自动去黑边").Tooltip("自动检测上下或左右黑边并生成可视化裁剪选区").
-						Disabled(func() bool { return !hasVideo() || a.DetectingCrop.Get() }).
-						Style(stylePillButton, s.Grow(1), s.Justify(s.Center)).
-						OnHover(autoCropHovered.Set).
-						OnClick(a.AutoDetectCrop).
-						Children(func() {
-							kubaiLine(kline.Sparkles(), 13, withLineHovered(autoCropHovered))
-							ui.Text(func() string {
-								if a.DetectingCrop.Get() {
-									return "检测中…"
-								}
-								return "自动去黑边"
-							}).Style(s.NoWrap(true))
-						})
-
-					resetHovered := ui.NewSignal(false)
-					ui.Button("").Label("重置选区").Tooltip("重置选区为完整画面").
-						Disabled(func() bool {
-							if !hasVideo() || a.DetectingCrop.Get() || a.ExportRunning.Get() {
-								return true
-							}
-							seg, _, ok := a.SelectedSegmentTracked()
-							return !ok || seg.Crop.IsFull()
-						}).
-						Style(stylePillButton, s.Grow(1), s.Justify(s.Center)).
-						OnHover(resetHovered.Set).
-						OnClick(a.ResetCrop).
-						Children(func() {
-							kubaiLine(kline.RotateCcw(), 13, withLineHovered(resetHovered))
-							ui.Text("重置选区").Style(s.NoWrap(true))
-						})
-				})
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(2, 0, 0, 0)).Children(func() {
-					ui.Checkbox(a.SharedCrop, "同步到其他视频").
-						Label("同步到其他视频").
-						Tooltip("将当前裁剪比例适配到队列中的其他视频").
-						Disabled(func() bool { return len(a.Assets.Get()) < 2 }).
-						Style(s.FontSize(11)).
-						OnChange(a.SyncCropNow)
-					ui.Text(func() string {
-						if len(a.Assets.Get()) < 2 {
-							return "单视频"
-						}
-						if a.SharedCrop.Get() {
-							return "统一比例"
-						}
-						return "独立裁剪"
-					}).Style(styleMutedSmall)
-				})
-			})
-
-			ui.Column().Style(styleCard, s.Gap(6)).Children(func() {
-				ui.Text("选区尺寸").Style(styleSectionTitle)
-				ui.Row().Style(styleSettingRow).Children(func() {
-					ui.Text("源画面").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-					ui.Text(func() string {
-						info := a.VideoInfo.Get()
-						if info == nil {
-							return "—"
-						}
-						return fmt.Sprintf("%d × %d", info.Width, info.Height)
-					}).Style(s.FontSize(12), s.FontWeight(s.Semibold), styleTabular)
-				})
-				ui.Row().Style(styleSettingRow).Children(func() {
-					ui.Text("选区").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-					ui.Text(func() string {
-						info := a.VideoInfo.Get()
-						seg, _, ok := a.SelectedSegmentTracked()
-						if info == nil || !ok {
-							return "—"
-						}
-						w, h := media.EffectiveCropSize(seg.Crop, *info)
-						return fmt.Sprintf("%d × %d", w, h)
-					}).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent), styleTabular)
-				})
-			})
-
-			ui.Column().Style(styleCard, s.Gap(8)).Children(func() {
-				ui.Text("方向").Style(styleSectionTitle)
-				ui.Row().Style(styleSettingRow).Children(func() {
-					ui.Text("旋转方向").Style(s.FontSize(12))
-					ui.Select(a.RotationInput, rotationOptions).Label("旋转方向").
-						Disabled(func() bool { return !hasVideo() }).
-						Style(s.Width(138)).
-						OnChange(a.ApplySegmentSettings)
-				})
-				ui.Show(func() bool {
-					seg, _, ok := a.SelectedSegmentTracked()
-					return ok && seg.Rotation != 0
-				}, func() {
-					ui.Row().Style(styleSettingRow).Children(func() {
-						ui.Text("旋转方式").Style(s.FontSize(12))
-						ui.Select(a.RotationMode, rotationModeOptions).Label("旋转方式").
-							Tooltip("自动（优先快速）：纯旋转且 MP4/MOV 时仅修改显示方向元数据，不重编码秒出；真旋转：重编码像素，兼容所有播放器").
-							Disabled(func() bool { return !hasVideo() }).
-							Style(s.Width(138)).
-							OnChange(a.OnRotationModeChanged)
-					})
-					ui.Show(func() bool { return a.RotationHintTracked() != "" }, func() {
-						ui.Text(a.RotationHintTracked).Style(styleMutedSmall)
-					})
-				})
-				ui.Row().Style(styleSettingRow).Children(func() {
-					ui.Text("水平镜像").Style(s.FontSize(12))
-					ui.Switch(a.MirrorInput, "").Label("水平镜像").
-						Disabled(func() bool { return !hasVideo() }).
-						OnChange(a.ApplySegmentSettings)
-				})
-			})
-		})
-	})
-}
-
 func (a *AppState) renderCompressInspector() {
 	hasVideo := func() bool { return a.VideoInfo.Get() != nil }
 	locked := func() bool { return !hasVideo() || a.ExportRunning.Get() }
@@ -584,8 +508,6 @@ func (a *AppState) renderCompressInspector() {
 	ui.ScrollView().Style(styleInspectorCol).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.Padding(0, 2, 8, 0)).Children(func() {
 			ui.Column().Style(styleCard, s.Gap(10)).Children(func() {
-				ui.Text("视频压缩").Style(s.FontSize(14), s.FontWeight(s.Semibold))
-
 				ui.Select(a.CompMode, compModeOptions).Label("压缩模式").
 					Disabled(locked).
 					Style(s.Width(s.Fill)).
@@ -755,8 +677,6 @@ func (a *AppState) renderSlimInspector() {
 	ui.ScrollView().Style(styleInspectorCol).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.Padding(0, 2, 8, 0)).Children(func() {
 			ui.Column().Style(styleCard, s.Gap(10)).Children(func() {
-				ui.Text("智能瘦身").Style(s.FontSize(14), s.FontWeight(s.Semibold))
-
 				ui.Row().Style(styleSettingRow).Children(func() {
 					ui.Text("画质目标").Style(s.FontSize(12))
 					ui.Select(a.SlimProfile, slimProfileOptions).Label("画质目标").

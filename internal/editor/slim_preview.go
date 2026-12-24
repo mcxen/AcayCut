@@ -18,21 +18,22 @@ func (a *AppState) renderSlimPreviewPane() {
 
 	imageRectOf := func(bounds ui.Rect) ui.Rect {
 		info := a.VideoInfo.Peek()
-		if info == nil || info.Width <= 0 || info.Height <= 0 || bounds.W <= 0 || bounds.H <= 0 {
+		if info == nil || info.Width <= 0 || info.Height <= 0 || bounds.W <= 24 || bounds.H <= 24 {
 			return ui.Rect{}
 		}
+		inner := ui.Rect{X: bounds.X + 12, Y: bounds.Y + 12, W: bounds.W - 24, H: bounds.H - 24}
 		sar := info.SampleAspectRatio
 		if sar <= 0 {
 			sar = 1
 		}
 		srcW := float64(info.Width) * sar
 		srcH := float64(info.Height)
-		scale := math.Min(float64(bounds.W)/srcW, float64(bounds.H)/srcH)
+		scale := math.Min(float64(inner.W)/srcW, float64(inner.H)/srcH)
 		dw := float32(srcW * scale)
 		dh := float32(srcH * scale)
 		return ui.Rect{
-			X: bounds.X + (bounds.W-dw)/2,
-			Y: bounds.Y + (bounds.H-dh)/2,
+			X: inner.X + (inner.W-dw)/2,
+			Y: inner.Y + (inner.H-dh)/2,
 			W: dw,
 			H: dh,
 		}
@@ -55,8 +56,23 @@ func (a *AppState) renderSlimPreviewPane() {
 		timelineEl.Repaint()
 	})
 
-	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Gap(10)).Children(func() {
-		ui.Box().Ref(&stageEl).Style(styleStage).
+	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+		ui.Box().Ref(&stageEl).Style(styleStage, s.Padding(12)).
+			Draw(func(p *ui.Painter, r ui.Rect) {
+				p.Fill(r, colorCheckerA, 0)
+				const cell = float32(14)
+				for y := r.Y; y < r.Y+r.H; y += cell {
+					row := int((y - r.Y) / cell)
+					for x := r.X; x < r.X+r.W; x += cell {
+						col := int((x - r.X) / cell)
+						if (row+col)%2 == 1 {
+							cw := min(cell, r.X+r.W-x)
+							ch := min(cell, r.Y+r.H-y)
+							p.Fill(ui.Rect{X: x, Y: y, W: cw, H: ch}, colorCheckerB, 0)
+						}
+					}
+				}
+			}).
 			DrawOver(func(p *ui.Painter, r ui.Rect) {
 				if !a.SlimRunning.Peek() {
 					return
@@ -197,9 +213,14 @@ func (a *AppState) renderSlimPreviewPane() {
 				})
 			})
 
-		// Bottom card: Sample Scan Timeline (during & after analysis) + Source Technical Summary (no duplicate filename).
+		// Bottom bar: Sample Scan Timeline (during & after analysis) + Source Technical Summary.
 		ui.Show(func() bool { return a.VideoInfo.Get() != nil }, func() {
-			ui.Column().Style(styleCardCompact, s.Gap(6)).Children(func() {
+			ui.Column().Style(
+				s.Width(s.Fill), s.Padding(8, 12), s.Gap(6),
+				s.Background(colorHeaderBg),
+				s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border),
+				s.NoShrink(true),
+			).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8)).Children(func() {
 					ui.Text(func() string {
 						if a.SlimRunning.Get() {

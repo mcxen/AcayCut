@@ -8,7 +8,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	kline "github.com/mcxen/AcayCut/internal/kubaiicon/line"
 	"github.com/mcxen/AcayCut/internal/media"
 )
 
@@ -22,7 +21,8 @@ const (
 )
 
 func (a *AppState) renderTimelineCard() {
-	hasVideo := func() bool { return a.VideoInfo.Get() != nil }
+	c := ui.Current()
+	vibrant := c.Vibrancy()
 
 	var canvasEl ui.Element
 	cursorSig := ui.NewSignal(s.CursorDefault)
@@ -51,10 +51,10 @@ func (a *AppState) renderTimelineCard() {
 
 	trackRectOf := func(bounds ui.Rect) ui.Rect {
 		return ui.Rect{
-			X: bounds.X + 8,
-			Y: bounds.Y + 24,
-			W: float32(math.Max(1, float64(bounds.W-16))),
-			H: float32(math.Max(32, float64(bounds.H-30))),
+			X: bounds.X + 12,
+			Y: bounds.Y + 14,
+			W: float32(math.Max(1, float64(bounds.W-24))),
+			H: float32(math.Max(32, float64(bounds.H-18))),
 		}
 	}
 
@@ -81,116 +81,17 @@ func (a *AppState) renderTimelineCard() {
 		canvasEl.Repaint()
 	})
 
-	ui.Column().Style(styleCard, s.Gap(8)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
-				addSegHovered := ui.NewSignal(false)
-				ui.Button("").Label("新增片段").Tooltip("新增片段").
-					Disabled(func() bool { return !hasVideo() || len(a.Segments.Get()) >= 100 }).
-					Style(stylePillButton).
-					OnHover(addSegHovered.Set).
-					OnClick(a.AddSegment).
-					Children(func() {
-						kubaiLine(kline.Plus(), 13, withLineHovered(addSegHovered))
-						ui.Text("新增片段").Style(s.NoWrap(true))
-					})
-
-				splitHovered := ui.NewSignal(false)
-				canSplit := func() bool {
-					if !hasVideo() || len(a.Segments.Get()) >= 100 {
-						return false
-					}
-					seg, _, ok := a.SelectedSegmentTracked()
-					if !ok {
-						return false
-					}
-					ph := a.Playhead.Get()
-					return ph > seg.Start+0.04 && ph < seg.End-0.04
-				}
-				ui.Button("").Label("在此分割").
-					Tooltip(func() string {
-						if !canSplit() && hasVideo() {
-							return "请将播放头移动到当前片段的起点与终点之间再分割 (S / B)"
-						}
-						return "在此分割 (S / B)"
-					}).
-					Disabled(func() bool { return !canSplit() }).
-					Style(stylePillButton).
-					OnHover(splitHovered.Set).
-					OnClick(a.SplitAtPlayhead).
-					Children(func() {
-						kubaiLine(kline.Scissors(), 13, withLineHovered(splitHovered))
-						ui.Text("在此分割").Style(s.NoWrap(true))
-					})
-
-				canSetStart := func() bool {
-					if !hasVideo() {
-						return false
-					}
-					seg, _, ok := a.SelectedSegmentTracked()
-					if !ok {
-						return false
-					}
-					ph := a.Playhead.Get()
-					return ph < seg.End-0.04 && math.Abs(ph-seg.Start) >= 1e-4
-				}
-				ui.Button("设为起点").Tooltip("将播放头位置设为当前片段起点 (I)").
-					Disabled(func() bool { return !canSetStart() }).
-					Style(stylePillButton).
-					OnClick(a.SetSegmentStartAtPlayhead)
-
-				canSetEnd := func() bool {
-					if !hasVideo() {
-						return false
-					}
-					seg, _, ok := a.SelectedSegmentTracked()
-					if !ok {
-						return false
-					}
-					ph := a.Playhead.Get()
-					return ph > seg.Start+0.04 && math.Abs(ph-seg.End) >= 1e-4
-				}
-				ui.Button("设为终点").Tooltip("将播放头位置设为当前片段终点 (O)").
-					Disabled(func() bool { return !canSetEnd() }).
-					Style(stylePillButton).
-					OnClick(a.SetSegmentEndAtPlayhead)
-			})
-
-			ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-				zoomOutHovered := ui.NewSignal(false)
-				ui.Button("").Label("缩小时间轴").Tooltip("缩小时间轴").
-					Disabled(func() bool { return !hasVideo() || a.TimelineZoom.Get() <= 1.001 }).
-					Style(styleIconBtn, s.Width(26), s.Height(26)).
-					OnHover(zoomOutHovered.Set).
-					OnClick(func() {
-						a.TimelineZoom.Set(clampF(a.TimelineZoom.Peek()/1.5, 1, 10))
-					}).Children(func() {
-					kubaiLine(kline.ZoomOut(), 14, withLineHovered(zoomOutHovered))
-				})
-
-				ui.Slider(a.TimelineZoom, 1, 10).Label("时间轴缩放").
-					Disabled(func() bool { return !hasVideo() }).
-					Style(s.Width(96))
-
-				zoomInHovered := ui.NewSignal(false)
-				ui.Button("").Label("放大时间轴").Tooltip("放大时间轴").
-					Disabled(func() bool { return !hasVideo() || a.TimelineZoom.Get() >= 9.999 }).
-					Style(styleIconBtn, s.Width(26), s.Height(26)).
-					OnHover(zoomInHovered.Set).
-					OnClick(func() {
-						a.TimelineZoom.Set(clampF(a.TimelineZoom.Peek()*1.5, 1, 10))
-					}).Children(func() {
-					kubaiLine(kline.ZoomIn(), 14, withLineHovered(zoomInHovered))
-				})
-
-				ui.Text(func() string {
-					return fmt.Sprintf("%.1f×", a.TimelineZoom.Get())
-				}).Style(styleMutedSmall, s.Width(32), s.TextAlign(s.End), styleTabular)
-			})
-		})
-
+	ui.Box().Style(
+		s.Width(s.Fill),
+		s.Height(56),
+		s.NoShrink(true),
+		s.Background(colorHeaderBg),
+		s.When(vibrant.Get, s.Background(colorHeaderVibrant)),
+		s.BorderWidth(1, 0, 0, 0),
+		s.BorderColor(s.Palette.Border),
+	).Children(func() {
 		ui.Box().Ref(&canvasEl).
-			Style(s.Width(s.Fill), s.Height(86), s.Cursor(cursorSig)).
+			Style(s.Width(s.Fill), s.Height(s.Fill), s.Cursor(cursorSig)).
 			OnScroll(func(ev ui.ScrollEvent) bool {
 				info := a.VideoInfo.Peek()
 				if info == nil {
@@ -235,7 +136,7 @@ func (a *AppState) renderTimelineCard() {
 					}
 					sx := timeToX(seg.Start, track, winStart, winDur)
 					ex := timeToX(seg.End, track, winStart, winDur)
-					if math.Abs(float64(x-sx)) <= 9 || math.Abs(float64(x-ex)) <= 9 {
+					if math.Abs(float64(x-sx)) <= 10 || math.Abs(float64(x-ex)) <= 10 {
 						cursorSig.Set(s.CursorResizeEW)
 						return
 					}
@@ -351,10 +252,10 @@ func (a *AppState) renderTimelineCard() {
 						}
 						sx := timeToX(seg.Start, track, winStart, winDur)
 						ex := timeToX(seg.End, track, winStart, winDur)
-						if math.Abs(float64(ev.X-sx)) <= 10 {
+						if math.Abs(float64(ev.X-sx)) <= 11 {
 							dragKind = tlDragStart
 							dragSegID = seg.ID
-						} else if math.Abs(float64(ev.X-ex)) <= 10 {
+						} else if math.Abs(float64(ev.X-ex)) <= 11 {
 							dragKind = tlDragEnd
 							dragSegID = seg.ID
 						}
@@ -367,10 +268,10 @@ func (a *AppState) renderTimelineCard() {
 								if seg.ID != selID {
 									a.SelectSegment(seg.ID)
 								}
-								if math.Abs(float64(ev.X-sx)) <= 10 {
+								if math.Abs(float64(ev.X-sx)) <= 11 {
 									dragKind = tlDragStart
 									dragSegID = seg.ID
-								} else if math.Abs(float64(ev.X-ex)) <= 10 {
+								} else if math.Abs(float64(ev.X-ex)) <= 11 {
 									dragKind = tlDragEnd
 									dragSegID = seg.ID
 								}
@@ -408,8 +309,8 @@ func (a *AppState) renderTimelineCard() {
 				info := a.VideoInfo.Peek()
 
 				if info == nil || info.Duration <= 0 {
-					p.Fill(track, colorCardSubBg, 8)
-					p.Border(track, s.Palette.Border, 1, 8)
+					p.Fill(track, colorCardSubBg, 7)
+					p.Border(track, s.Palette.Border, 1, 7)
 					hint := "打开视频后可在此拖动裁切与分段"
 					if a.InputPath.Peek() != "" {
 						hint = "正在读取视频信息…"
@@ -428,16 +329,15 @@ func (a *AppState) renderTimelineCard() {
 					if tx < track.X-2 || tx > track.X+track.W+2 {
 						continue
 					}
-					p.Line(tx, r.Y+16, tx, track.Y-1, 1, s.Palette.Border)
-					tl := p.ShapeText(media.FormatRulerTime(t), s.FontSize(10), 0)
+					tl := p.ShapeText(formatTimelineRulerTick(t, tickStep), s.Of(s.FontSize(9), styleTabular), 0)
 					lx := tx
 					if lx+tl.Width > track.X+track.W {
 						lx = track.X + track.W - tl.Width
 					}
-					p.Text(tl, lx, r.Y+2, s.Palette.TextMuted)
+					p.Text(tl, lx, r.Y+1, s.Palette.TextMuted)
 				}
 
-				p.Fill(track, s.Hex("#1E222A"), 8)
+				p.Fill(track, s.Hex("#141821"), 7)
 				frames := a.Filmstrip.Peek()
 				wave := a.Waveform.Peek()
 				kfs := a.Keyframes.Peek()
@@ -445,7 +345,7 @@ func (a *AppState) renderTimelineCard() {
 				segs := a.Segments.Peek()
 				selID := a.SelectedID.Peek()
 
-				p.Clip(track, 8, func() {
+				p.Clip(track, 7, func() {
 					if len(frames) > 0 {
 						fullW := track.W * float32(info.Duration/math.Max(0.001, winDur))
 						tileW := fullW / float32(len(frames))
@@ -466,15 +366,15 @@ func (a *AppState) renderTimelineCard() {
 							p.Image(f.Bmp, dst, ui.Cover)
 						}
 					}
-					p.Fill(track, s.RGBA(12, 16, 24, 0.30), 0)
+					p.Fill(track, s.RGBA(12, 16, 24, 0.28), 0)
 
 					if len(wave) > 0 && track.W > 8 {
 						const barStep = float32(3.0)
 						const barW = float32(2.0)
-						maxH := track.H * 0.38
+						maxH := track.H * 0.36
 						baseY := track.Y + track.H - 2
 						nWave := float64(len(wave))
-						waveCol := s.RGBA(255, 255, 255, 0.34)
+						waveCol := s.RGBA(255, 255, 255, 0.36)
 						for x := track.X + 2; x < track.X+track.W-2; x += barStep {
 							t0 := xToTime(x, track, info.Duration, winStart, winDur)
 							t1 := xToTime(x+barStep, track, info.Duration, winStart, winDur)
@@ -503,6 +403,19 @@ func (a *AppState) renderTimelineCard() {
 						}
 					}
 
+					// QuickTime / VidCrop-style dim mask outside the active trim region for single-segment editing
+					if !invert && len(segs) == 1 {
+						sx := timeToX(segs[0].Start, track, winStart, winDur)
+						ex := timeToX(segs[0].End, track, winStart, winDur)
+						dim := s.RGBA(8, 10, 15, 0.56)
+						if sx > track.X {
+							p.Fill(ui.Rect{X: track.X, Y: track.Y, W: sx - track.X, H: track.H}, dim, 0)
+						}
+						if ex < track.X+track.W {
+							p.Fill(ui.Rect{X: ex, Y: track.Y, W: track.X + track.W - ex, H: track.H}, dim, 0)
+						}
+					}
+
 					if invert {
 						kept := media.InvertSegments(segs, info.Duration)
 						keepCol := s.Hex("#10B981")
@@ -514,12 +427,12 @@ func (a *AppState) renderTimelineCard() {
 							}
 							kr := ui.Rect{
 								X: kx0,
-								Y: track.Y + 2,
+								Y: track.Y + 1,
 								W: float32(math.Max(3, float64(kx1-kx0))),
-								H: track.H - 4,
+								H: track.H - 2,
 							}
-							p.Fill(kr, keepCol.Alpha(0.20), 4)
-							p.Fill(ui.Rect{X: kr.X, Y: track.Y, W: kr.W, H: 2.5}, keepCol.Alpha(0.88), 1)
+							p.Fill(kr, keepCol.Alpha(0.22), 4)
+							p.Fill(ui.Rect{X: kr.X, Y: track.Y, W: kr.W, H: 2.5}, keepCol.Alpha(0.90), 1)
 						}
 					}
 
@@ -531,46 +444,47 @@ func (a *AppState) renderTimelineCard() {
 						}
 						segRect := ui.Rect{
 							X: sx,
-							Y: track.Y + 2,
+							Y: track.Y + 1,
 							W: float32(math.Max(4, float64(ex-sx))),
-							H: track.H - 4,
+							H: track.H - 2,
 						}
 						isSel := seg.ID == selID
 						if invert {
 							if isSel {
-								p.Fill(segRect, s.Palette.Danger.Alpha(0.30), 6)
-								p.Border(segRect, s.Palette.Danger, 2.5, 6)
+								p.Fill(segRect, s.Palette.Danger.Alpha(0.30), 5)
+								p.Border(segRect, s.Palette.Danger, 2.5, 5)
 							} else {
-								p.Fill(segRect, s.Palette.Danger.Alpha(0.20), 6)
-								p.Border(segRect, s.Palette.Danger.Alpha(0.70), 1.5, 6)
+								p.Fill(segRect, s.Palette.Danger.Alpha(0.18), 5)
+								p.Border(segRect, s.Palette.Danger.Alpha(0.70), 1.5, 5)
 							}
 						} else if isSel {
-							p.Fill(segRect, s.Palette.Accent.Alpha(0.18), 6)
-							p.Border(segRect, s.Palette.Accent, 2.5, 6)
+							p.Border(segRect, colorTrimYellow, 2.5, 5)
 						} else {
-							p.Fill(segRect, s.RGBA(255, 255, 255, 0.14), 6)
-							p.Border(segRect, s.RGBA(255, 255, 255, 0.72), 1.5, 6)
+							p.Fill(segRect, s.RGBA(255, 255, 255, 0.14), 5)
+							p.Border(segRect, s.RGBA(255, 255, 255, 0.72), 1.5, 5)
 						}
 
-						if segRect.W >= 34 {
+						if len(segs) > 1 && segRect.W >= 40 {
 							lblText := seg.Name
 							if invert {
 								lblText = "去除 · " + seg.Name
 							}
-							lbl := p.ShapeText(lblText, s.Of(s.FontSize(10), s.FontWeight(s.Semibold)), 0)
-							pillBg := s.RGBA(15, 23, 42, 0.56)
+							lbl := p.ShapeText(lblText, s.Of(s.FontSize(9), s.FontWeight(s.Semibold)), 0)
+							pillBg := s.RGBA(15, 23, 42, 0.65)
+							pillTxt := s.RGB(255, 255, 255)
 							if invert {
-								pillBg = s.Palette.Danger.Alpha(0.82)
+								pillBg = s.Palette.Danger.Alpha(0.86)
 							} else if isSel {
-								pillBg = s.Palette.Accent.Alpha(0.88)
+								pillBg = colorTrimYellow
+								pillTxt = s.Hex("#1B1705")
 							}
-							px := segRect.X + 8
-							if px < track.X+6 {
-								px = track.X + 6
+							px := segRect.X + 10
+							if px < track.X+8 {
+								px = track.X + 8
 							}
-							if px+lbl.Width+10 <= segRect.X+segRect.W-4 {
-								p.Fill(ui.Rect{X: px, Y: segRect.Y + 5, W: lbl.Width + 10, H: lbl.Height + 4}, pillBg, 4)
-								p.Text(lbl, px+5, segRect.Y+7, s.RGB(255, 255, 255))
+							if px+lbl.Width+10 <= segRect.X+segRect.W-10 {
+								p.Fill(ui.Rect{X: px, Y: segRect.Y + 4, W: lbl.Width + 8, H: lbl.Height + 3}, pillBg, 4)
+								p.Text(lbl, px+4, segRect.Y+5.5, pillTxt)
 							}
 						}
 					}
@@ -580,17 +494,17 @@ func (a *AppState) renderTimelineCard() {
 						i1 := sort.SearchFloat64s(kfs, winStart+winDur)
 						visCount := i1 - i0
 						if visCount > 0 && float64(track.W)/float64(visCount) >= 5.0 {
-							kfCol := s.Hex("#F59E0B").Alpha(0.82)
+							kfCol := s.Hex("#F59E0B").Alpha(0.75)
 							for i := i0; i < i1; i++ {
 								kx := timeToX(kfs[i], track, winStart, winDur)
 								if kx < track.X+1 || kx > track.X+track.W-1 {
 									continue
 								}
-								h := float32(5)
+								h := float32(4)
 								col := kfCol
 								if hasSnapKF && math.Abs(kfs[i]-snappedKF) < 0.002 {
-									h = 10
-									col = s.Hex("#FBBF24")
+									h = 9
+									col = colorTrimYellow
 								}
 								p.Fill(ui.Rect{X: kx - 1, Y: track.Y + 1, W: 2, H: h}, col, 1)
 							}
@@ -598,33 +512,35 @@ func (a *AppState) renderTimelineCard() {
 					}
 				})
 
-				p.Border(track, s.Palette.Border, 1, 8)
+				p.Border(track, s.Palette.Border, 1, 7)
 
+				// Vivid QuickTime/VidCrop yellow trim handles on active segment
 				if seg, _, ok := a.SelectedSegment(); ok {
 					sx := timeToX(seg.Start, track, winStart, winDur)
 					ex := timeToX(seg.End, track, winStart, winDur)
-					handleH := float32(math.Max(18, float64(track.H-18)))
-					handleY := track.Y + (track.H-handleH)/2
-					handleCol := s.Palette.Accent
+					handleCol := colorTrimYellow
+					gripInk := colorTrimYellowInk
 					if invert {
 						handleCol = s.Palette.Danger
+						gripInk = s.RGBA(255, 255, 255, 0.85)
 					}
+					const hw = float32(9)
 					if sx >= track.X-4 && sx <= track.X+track.W+4 {
-						p.Fill(ui.Rect{X: sx - 4, Y: handleY, W: 8, H: handleH}, handleCol, 4)
-						p.Line(sx, handleY+6, sx, handleY+handleH-6, 1.2, s.RGBA(255, 255, 255, 0.85))
+						p.Fill(ui.Rect{X: sx - hw/2, Y: track.Y, W: hw, H: track.H}, handleCol, 4)
+						p.Line(sx, track.Y+10, sx, track.Y+track.H-10, 1.4, gripInk)
 					}
 					if ex >= track.X-4 && ex <= track.X+track.W+4 {
-						p.Fill(ui.Rect{X: ex - 4, Y: handleY, W: 8, H: handleH}, handleCol, 4)
-						p.Line(ex, handleY+6, ex, handleY+handleH-6, 1.2, s.RGBA(255, 255, 255, 0.85))
+						p.Fill(ui.Rect{X: ex - hw/2, Y: track.Y, W: hw, H: track.H}, handleCol, 4)
+						p.Line(ex, track.Y+10, ex, track.Y+track.H-10, 1.4, gripInk)
 					}
 				}
 
 				ph := a.Playhead.Peek()
 				phX := timeToX(ph, track, winStart, winDur)
 				if phX >= track.X-1 && phX <= track.X+track.W+1 {
-					p.Line(phX, track.Y-6, phX, track.Y+track.H+2, 2, colorPlayhead)
+					p.Line(phX, track.Y-3, phX, track.Y+track.H+2, 2, colorPlayhead)
 					var tri ui.Path
-					tri.MoveTo(phX-5, track.Y-9).LineTo(phX+5, track.Y-9).LineTo(phX, track.Y-2).Close()
+					tri.MoveTo(phX-4.5, track.Y-6).LineTo(phX+4.5, track.Y-6).LineTo(phX, track.Y-1).Close()
 					p.FillPath(&tri, colorPlayhead)
 				}
 
@@ -634,7 +550,7 @@ func (a *AppState) renderTimelineCard() {
 					popX := float32(clampF(float64(dragX-popW/2), float64(track.X), float64(track.X+track.W-popW)))
 					popY := track.Y - popH - 12
 					popRect := ui.Rect{X: popX, Y: popY, W: popW, H: popH}
-					p.Shadow(popRect, 8, 0, 4, 12, 0, s.RGBA(0, 0, 0, 0.22))
+					p.Shadow(popRect, 8, 0, 4, 12, 0, s.RGBA(0, 0, 0, 0.25))
 					p.Fill(popRect, colorCardBg, 8)
 					p.Border(popRect, s.Palette.Border, 1, 8)
 					imgBox := ui.Rect{X: popX + 4, Y: popY + 4, W: popW - 8, H: 52}
@@ -645,26 +561,10 @@ func (a *AppState) renderTimelineCard() {
 					} else {
 						p.Fill(imgBox, colorStageBg, 5)
 					}
-					tl := p.ShapeText(dragLabel, s.Of(s.FontSize(10), s.FontWeight(s.Semibold)), 0)
+					tl := p.ShapeText(dragLabel, s.Of(s.FontSize(10), s.FontWeight(s.Semibold), styleTabular), 0)
 					p.Text(tl, popX+(popW-tl.Width)/2, popY+59, s.Palette.Text)
 				}
 			})
-
-		ui.Show(func() bool { return len(a.Segments.Get()) > 0 }, func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-				ui.Text(func() string {
-					eff := a.EffectiveExportSegmentsTracked()
-					totalOut := 0.0
-					for _, seg := range eff {
-						totalOut += seg.OutputDuration()
-					}
-					if a.InvertSelection.Get() {
-						return fmt.Sprintf("已去除 %d 段 · 保留 %d 段 · 总时长 %s", len(a.Segments.Get()), len(eff), media.FormatShortTime(totalOut))
-					}
-					return fmt.Sprintf("%d 个片段 · 总时长 %s", len(eff), media.FormatShortTime(totalOut))
-				}).Style(styleMutedSmall, s.SingleLine(true), styleTabular)
-			})
-		})
 	})
 }
 
@@ -681,4 +581,21 @@ func pickTickInterval(winDur, widthPx float64) float64 {
 		}
 	}
 	return 3600
+}
+
+func formatTimelineRulerTick(t, step float64) string {
+	if t < 0 {
+		t = 0
+	}
+	if step < 1 {
+		tenths := int(math.Round(t * 10))
+		if tenths%10 != 0 {
+			whole := tenths / 10
+			frac := tenths % 10
+			mins := whole / 60
+			secs := whole % 60
+			return fmt.Sprintf("%d:%02d.%d", mins, secs, frac)
+		}
+	}
+	return media.FormatRulerTime(t)
 }
