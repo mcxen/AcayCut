@@ -5,6 +5,7 @@ import (
 	"math"
 	"sort"
 
+	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -13,6 +14,8 @@ import (
 )
 
 func (a *AppState) renderSlimPreviewPane() {
+	c := ui.Current()
+	vibrant := c.Vibrancy()
 	var stageEl ui.Element
 	var timelineEl ui.Element
 
@@ -61,9 +64,18 @@ func (a *AppState) renderSlimPreviewPane() {
 	})
 
 	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
-		ui.Box().Ref(&stageEl).Style(styleStage, s.Padding(12)).
+		ui.Box().Ref(&stageEl).Style(
+			styleStage,
+			s.When(vibrant.Get, s.Background(s.Transparent)),
+			s.Padding(12),
+		).
 			Draw(func(p *ui.Painter, r ui.Rect) {
-				p.Fill(r, colorCheckerA, 0)
+				tileColor := colorCheckerB
+				if vibrant.Peek() {
+					tileColor = colorCheckerVibrant
+				} else {
+					p.Fill(r, colorCheckerA, 0)
+				}
 				const cell = float32(14)
 				for y := r.Y; y < r.Y+r.H; y += cell {
 					row := int((y - r.Y) / cell)
@@ -72,7 +84,7 @@ func (a *AppState) renderSlimPreviewPane() {
 						if (row+col)%2 == 1 {
 							cw := min(cell, r.X+r.W-x)
 							ch := min(cell, r.Y+r.H-y)
-							p.Fill(ui.Rect{X: x, Y: y, W: cw, H: ch}, colorCheckerB, 0)
+							p.Fill(ui.Rect{X: x, Y: y, W: cw, H: ch}, tileColor, 0)
 						}
 					}
 				}
@@ -240,14 +252,17 @@ func (a *AppState) renderSlimPreviewPane() {
 				})
 			})
 
-		// Bottom bar: Sample Scan Timeline (during & after analysis) + Source Technical Summary.
+		// Bottom frosted bar: Sample Scan Timeline (during & after analysis) + Source Technical Summary.
 		ui.Show(func() bool { return a.VideoInfo.Get() != nil }, func() {
-			ui.Column().Style(
-				s.Width(s.Fill), s.Padding(8, 12), s.Gap(6),
-				s.Background(colorHeaderBg),
-				s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border),
-				s.NoShrink(true),
-			).Children(func() {
+			ui.Box().Style(s.Width(s.Fill), s.Padding(4, 14, 2, 14), s.NoShrink(true)).Children(func() {
+				ui.Column().
+					Style(
+						s.Width(s.Fill), s.Padding(8, 12), s.Gap(6),
+						s.Radius(14),
+						s.Background(s.Transparent),
+					).
+					Material(glass.Glass{Style: glass.Regular, Clarity: 0.25}).
+					Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8)).Children(func() {
 					ui.Text(func() string {
 						if a.SlimRunning.Get() {
@@ -410,6 +425,7 @@ func (a *AppState) renderSlimPreviewPane() {
 						}).Style(styleMutedSmall, s.NoWrap(true), styleTabular)
 					})
 				})
+			})
 			})
 		})
 	})

@@ -13,13 +13,15 @@ AcayCut is a desktop video tool for Windows, macOS, and Linux. It skips the full
 - **Compression never makes files bigger.** That's a hard rule: auto presets cap encoding bitrate below the source, audio is stream-copied when compatible, and the output size is verified after export. If it didn't shrink, AcayCut retries once with tighter settings — and if it still can't beat the source, it discards the result and tells you why.
 - **Slimming does the math first.** Smart slimming samples your video, measures SSIM quality against predicted size across CRF values, and only recommends exporting when you'd save at least 5%. During analysis you can watch which segment is being scanned, with live CRF and SSIM readouts — no black-box spinner.
 - **Fast.** Repeat analysis, queue switching, and container switching hit the cache and return almost instantly. Cold-start analysis uses anchor early-rejection and batched SSIM, several times faster than brute-force trial encodes.
-- **Native and restrained.** Native title bar, window materials, menus and context menus, Kubai icons that move on hover. Light, dark, or system theme; settings apply immediately.
+- **Native Liquid Glass & restrained.** Native title bar, OS window vibrancy, floating GPU-accelerated Liquid Glass capsules and drawers (switchable between floating overlay and docked mode that yields the video canvas), menus and context menus, Kubai icons that move on hover. Light, dark, or system theme; settings apply immediately.
 
-## Four modes
+## Workspace & Tools
 
-### Edit
+### Edit & Floating Drawers
 
-Drag timeline handles to cut segments, with filmstrip thumbnails and an audio waveform to find the exact frame. Up to 100 segments, each with its own crop, speed, rotation, mirror, fades, and volume. Split by count, duration, or timecodes; invert selection; merge or export separately; full undo/redo; multi-video queue with a background task list. Plain cuts use keyframe Fast Copy and finish in seconds; transforms get precise re-encoding. Exports MP4 / MOV / MKV and never overwrites your source.
+![Liquid Glass floating drawer](docs/screenshots/liquid-glass-drawer.png)
+
+Drag yellow timeline handles to cut segments, with filmstrip thumbnails, audio waveform, and segment setting badges. Up to 100 segments, each with its own crop, speed, rotation, mirror, fades, and volume. All core clip actions (`Add`, `Split`, `Set Start`, `Set End`) and tool toggles (`Crop`, `Compress`, `Slim`, `Segments`) live in a single icon-only floating Liquid Glass bottom dock. Left and right drawers toggle freely between frosted floating overlay and pinned dock mode. Plain cuts use keyframe Fast Copy and finish in seconds; transforms get precise re-encoding. Exports MP4 / MOV / MKV and never overwrites your source.
 
 ### Crop
 

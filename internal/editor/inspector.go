@@ -65,7 +65,7 @@ func (a *AppState) renderEditInspector() {
 
 	ui.ScrollView().Style(styleInspectorCol).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.Padding(0, 2, 8, 0)).Children(func() {
-			ui.Column().Style(styleCard, s.Gap(8)).Children(func() {
+			ui.Column().Style(styleGlassCard, s.Gap(8)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
 					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 						ui.Text("片段").Style(s.FontSize(13), s.FontWeight(s.Semibold))
@@ -233,7 +233,7 @@ func (a *AppState) renderEditInspector() {
 				})
 			})
 
-			ui.Column().Style(styleCard, s.Gap(8)).Children(func() {
+			ui.Column().Style(styleGlassCard, s.Gap(8)).Children(func() {
 				ui.Text(func() string {
 					seg, _, ok := a.SelectedSegmentTracked()
 					if !ok {
@@ -248,7 +248,7 @@ func (a *AppState) renderEditInspector() {
 				})
 			})
 
-			ui.Column().Style(styleCard, s.Gap(6)).Children(func() {
+			ui.Column().Style(styleGlassCard, s.Gap(6)).Children(func() {
 				ui.Row().Style(styleSettingRow).Children(func() {
 					ui.Text("速度").Style(s.FontSize(12))
 					ui.Select(a.SpeedInput, speedOptions).Label("速度").
@@ -386,7 +386,7 @@ func (a *AppState) renderEditInspector() {
 				})
 			})
 
-			ui.Column().Style(styleCard, s.Gap(8)).Children(func() {
+			ui.Column().Style(styleGlassCard, s.Gap(8)).Children(func() {
 				ui.Text("分割片段").Style(styleSectionTitle)
 				ui.Select(a.SplitMode, splitOptions).Label("分割方式").
 					Disabled(func() bool { return !hasVideo() }).
@@ -413,7 +413,7 @@ func (a *AppState) renderEditInspector() {
 			})
 
 			if a.TimelineZoom != nil {
-				ui.Column().Style(styleCard, s.Gap(6)).Children(func() {
+				ui.Column().Style(styleGlassCard, s.Gap(6)).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
 						ui.Text("时间轴缩放").Style(styleSectionTitle)
 						ui.Text(func() string {
@@ -445,7 +445,7 @@ func (a *AppState) renderEditInspector() {
 			}
 
 			if a.ExportMode != nil && a.ExportLayout != nil && a.ExportFormat != nil && a.ExportQuality != nil {
-				ui.Column().Style(styleCard, s.Gap(6)).Children(func() {
+				ui.Column().Style(styleGlassCard, s.Gap(6)).Children(func() {
 					ui.Text("导出设置").Style(styleSectionTitle)
 					ui.Row().Style(styleSettingRow).Children(func() {
 						ui.Text("导出方式").Style(s.FontSize(12))
@@ -574,7 +574,7 @@ func (a *AppState) renderCompressInspector() {
 
 	ui.ScrollView().Style(styleInspectorCol).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.Padding(0, 2, 8, 0)).Children(func() {
-			ui.Column().Style(styleCard, s.Gap(10)).Children(func() {
+			ui.Column().Style(styleGlassCard, s.Gap(10)).Children(func() {
 				ui.Select(a.CompMode, compModeOptions).Label("压缩模式").
 					Disabled(locked).
 					Style(s.Width(s.Fill)).
@@ -743,7 +743,7 @@ func (a *AppState) renderSlimInspector() {
 
 	ui.ScrollView().Style(styleInspectorCol).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.Padding(0, 2, 8, 0)).Children(func() {
-			ui.Column().Style(styleCard, s.Gap(10)).Children(func() {
+			ui.Column().Style(styleGlassCard, s.Gap(10)).Children(func() {
 				ui.Row().Style(styleSettingRow).Children(func() {
 					ui.Text("画质目标").Style(s.FontSize(12))
 					ui.Select(a.SlimProfile, slimProfileOptions).Label("画质目标").

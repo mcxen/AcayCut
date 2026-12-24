@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -28,6 +29,8 @@ const (
 )
 
 func (a *AppState) renderPreviewStage() {
+	c := ui.Current()
+	vibrant := c.Vibrancy()
 	var stageEl ui.Element
 	cursorSig := ui.NewSignal(s.CursorDefault)
 
@@ -279,9 +282,19 @@ func (a *AppState) renderPreviewStage() {
 		stageEl.Repaint()
 	})
 	ui.Box().Ref(&stageEl).Focusable().
-		Style(styleStage, s.Cursor(cursorSig)).
+		Style(
+			styleStage,
+			s.When(vibrant.Get, s.Background(s.Transparent)),
+			s.Cursor(cursorSig),
+		).
 		Draw(func(p *ui.Painter, r ui.Rect) {
-			p.Fill(r, colorCheckerA, 0)
+			isVibrant := vibrant.Peek()
+			tileColor := colorCheckerB
+			if isVibrant {
+				tileColor = colorCheckerVibrant
+			} else {
+				p.Fill(r, colorCheckerA, 0)
+			}
 			const cell = float32(14)
 			cols := int(math.Ceil(float64(r.W / cell)))
 			rows := int(math.Ceil(float64(r.H / cell)))
@@ -292,7 +305,7 @@ func (a *AppState) renderPreviewStage() {
 				for col := startCol; col < cols; col += 2 {
 					x := r.X + float32(col)*cell
 					w := min(cell, r.X+r.W-x)
-					p.Fill(ui.Rect{X: x, Y: y, W: w, H: h}, colorCheckerB, 0)
+					p.Fill(ui.Rect{X: x, Y: y, W: w, H: h}, tileColor, 0)
 				}
 			}
 		}).
@@ -644,71 +657,76 @@ func (a *AppState) renderFloatingCropBar() {
 		s.Position(s.Absolute), s.Bottom(10), s.Left(8), s.Right(8),
 		s.Justify(s.Center), s.ZIndex(10),
 	).PassThrough(true).Children(func() {
-		ui.Row().Style(
-			s.MaxWidth(s.Fill), s.Wrap(true), s.Justify(s.Center),
-			s.Padding(4, 6), s.Gap(2), s.Align(s.Center), s.Radius(14),
-			s.Background(s.RGBA(18, 21, 28, 0.88)),
-			s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
-			s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.38)}),
-		).Children(func() {
-			aspectSeg := ui.SegmentedBase(a.CropAspectIdx)
-			aspectSeg.Group.Label("选区比例").
-				Style(s.Gap(2), s.Align(s.Center), s.Wrap(true), s.Justify(s.Center)).
-				OnChange(func() { a.ApplyAspectPreset(a.CropAspectIdx.Peek()) }).
-				Children(func() {
-					for _, preset := range presets {
-						p := preset
-						aspectSeg.Segment().
-							Label(p.label).
-							Style(styleFloatingRatioBtn).
-							Children(func() { ui.Text(p.label).Style(s.NoWrap(true)) })
-					}
-				})
-
-			ui.Box().Style(s.Width(1), s.Height(14), s.Background(s.RGBA(255, 255, 255, 0.18)), s.Margin(0, 3))
-
-			ui.Button("").Label("自动去黑边").Tooltip("自动检测黑边并生成可视化裁剪选区").
-				Disabled(func() bool { return a.DetectingCrop.Get() }).
-				Style(styleFloatingRatioBtn).
-				OnClick(a.AutoDetectCrop).
-				Children(func() {
-					ui.Text(func() string {
-						if a.DetectingCrop.Get() {
-							return "检测中…"
+		ui.Row().
+			Style(
+				s.MaxWidth(s.Fill), s.Wrap(true), s.Justify(s.Center),
+				s.Padding(5, 8), s.Gap(2), s.Align(s.Center), s.Radius(18),
+				s.Background(s.Transparent),
+			).
+			Material(glass.Glass{Style: glass.Regular}).
+			Children(func() {
+				aspectSeg := ui.SegmentedBase(a.CropAspectIdx)
+				aspectSeg.Group.Label("选区比例").
+					Style(s.Gap(2), s.Align(s.Center), s.Wrap(true), s.Justify(s.Center)).
+					OnChange(func() { a.ApplyAspectPreset(a.CropAspectIdx.Peek()) }).
+					Children(func() {
+						for _, preset := range presets {
+							p := preset
+							aspectSeg.Segment().
+								Label(p.label).
+								Style(styleFloatingRatioBtn).
+								Children(func() { ui.Text(p.label).Style(s.NoWrap(true)) })
 						}
-						return "去黑边"
-					}).Style(s.NoWrap(true))
-				})
-
-			ui.Button("重置").Label("重置选区").Tooltip("重置选区为完整画面").
-				Disabled(func() bool {
-					if a.DetectingCrop.Get() || a.ExportRunning.Get() {
-						return true
-					}
-					seg, _, ok := a.SelectedSegmentTracked()
-					return !ok || seg.Crop.IsFull()
-				}).
-				Style(styleFloatingRatioBtn).
-				OnClick(a.ResetCrop)
-
-			ui.Show(func() bool { return len(a.Assets.Get()) > 1 }, func() {
-				ui.Box().Style(s.Width(1), s.Height(14), s.Background(s.RGBA(255, 255, 255, 0.18)), s.Margin(0, 3))
-				ui.Button(func() string {
-					if a.SharedCrop.Get() {
-						return "已同步"
-					}
-					return "同步比例"
-				}).Label("同步裁剪比例到其他视频").Tooltip("将当前裁剪比例同步适配到队列中的其他视频").
-					Style(
-						styleFloatingRatioBtn,
-						s.When(a.SharedCrop, s.Of(s.Background(s.Palette.Accent.Alpha(0.32)), s.TextColor(s.RGB(255, 255, 255)))),
-					).
-					OnClick(func() {
-						a.SharedCrop.Set(!a.SharedCrop.Peek())
-						a.SyncCropNow()
 					})
+
+				ui.Box().Style(s.Width(1), s.Height(14), s.Background(s.Palette.Border), s.Margin(0, 3))
+
+				ui.Button("").Label("自动去黑边").Tooltip("自动检测黑边并生成可视化裁剪选区").
+					Disabled(func() bool { return a.DetectingCrop.Get() }).
+					Style(styleFloatingRatioBtn).
+					OnClick(a.AutoDetectCrop).
+					Children(func() {
+						ui.Text(func() string {
+							if a.DetectingCrop.Get() {
+								return "检测中…"
+							}
+							return "去黑边"
+						}).Style(s.NoWrap(true))
+					})
+
+				ui.Button("重置").Label("重置选区").Tooltip("重置选区为完整画面").
+					Disabled(func() bool {
+						if a.DetectingCrop.Get() || a.ExportRunning.Get() {
+							return true
+						}
+						seg, _, ok := a.SelectedSegmentTracked()
+						return !ok || seg.Crop.IsFull()
+					}).
+					Style(styleFloatingRatioBtn).
+					OnClick(a.ResetCrop)
+
+				ui.Show(func() bool { return len(a.Assets.Get()) > 1 }, func() {
+					ui.Box().Style(s.Width(1), s.Height(14), s.Background(s.Palette.Border), s.Margin(0, 3))
+					ui.Button(func() string {
+						if a.SharedCrop.Get() {
+							return "已同步"
+						}
+						return "同步比例"
+					}).Label("同步裁剪比例到其他视频").Tooltip("将当前裁剪比例同步适配到队列中的其他视频").
+						Style(
+							styleFloatingRatioBtn,
+							s.When(a.SharedCrop, s.Of(
+								s.Background(s.Palette.Accent.Alpha(0.24)),
+								s.TextColor(s.LightDark(s.Palette.Accent, s.Hex("#93C5FD"))),
+								s.FontWeight(s.Semibold),
+							)),
+						).
+						OnClick(func() {
+							a.SharedCrop.Set(!a.SharedCrop.Peek())
+							a.SyncCropNow()
+						})
+				})
 			})
-		})
 	})
 }
 

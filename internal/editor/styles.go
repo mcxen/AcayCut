@@ -10,20 +10,27 @@ import (
 var (
 	colorCanvasBg         = s.LightDark(s.Hex("#F3F5F8"), s.Hex("#14171E"))
 	colorHeaderBg         = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#1B1F27"))
-	colorHeaderVibrant    = s.LightDark(s.RGBA(255, 255, 255, 0.80), s.RGBA(24, 28, 36, 0.78))
+	colorHeaderVibrant    = s.LightDark(s.RGBA(255, 255, 255, 0.34), s.RGBA(20, 23, 30, 0.34))
 	colorDrawerBg         = s.LightDark(s.Hex("#F8FAFC"), s.Hex("#1A1D25"))
+	colorDrawerVibrant    = s.LightDark(s.RGBA(248, 250, 252, 0.46), s.RGBA(22, 25, 34, 0.48))
 	colorCardBg           = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#222630"))
 	colorCardSubBg        = s.LightDark(s.Hex("#F2F4F7"), s.Hex("#2A2F3B"))
+	colorGlassCardBg      = s.LightDark(s.RGBA(255, 255, 255, 0.44), s.RGBA(18, 22, 32, 0.42))
+	colorGlassSubBg       = s.LightDark(s.RGBA(15, 23, 42, 0.045), s.RGBA(14, 18, 26, 0.44))
+	colorGlassBorder      = s.LightDark(s.RGBA(15, 23, 42, 0.08), s.RGBA(255, 255, 255, 0.11))
+	colorGlassPillBg      = s.LightDark(s.RGBA(255, 255, 255, 0.56), s.RGBA(255, 255, 255, 0.08))
+	colorGlassDrawerTint  = s.LightDark(s.RGBA(255, 255, 255, 0.46), s.RGBA(14, 18, 26, 0.48))
 	colorSegTrackBg       = s.LightDark(s.Hex("#EEF0F4"), s.Hex("#252932"))
 	colorSegPillBg        = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#343A46"))
 	colorStageBg          = s.LightDark(s.Hex("#E7EAF0"), s.Hex("#13161D"))
 	colorCheckerA         = s.LightDark(s.Hex("#E7EAF0"), s.Hex("#14171F"))
 	colorCheckerB         = s.LightDark(s.Hex("#EEF1F6"), s.Hex("#1B1F29"))
+	colorCheckerVibrant   = s.LightDark(s.RGBA(15, 23, 42, 0.045), s.RGBA(255, 255, 255, 0.045))
 	colorStagePill        = s.RGBA(14, 17, 23, 0.78)
 	colorPlayhead         = s.Hex("#EF4444")
 	colorTrimYellow       = s.Hex("#FACC15")
 	colorTrimYellowInk    = s.RGBA(27, 23, 5, 0.62)
-	colorRowActive        = s.LightDark(s.Hex("#EEF5FF"), s.Hex("#1C2C45"))
+	colorRowActive        = s.LightDark(s.RGBA(59, 130, 246, 0.14), s.RGBA(59, 130, 246, 0.24))
 	colorSubtleText       = s.Palette.TextMuted
 	colorBadgeAmberBg     = s.LightDark(s.Hex("#FEF3C7"), s.RGBA(245, 158, 11, 0.22))
 	colorBadgeAmberBorder = s.LightDark(s.Hex("#F59E0B"), s.Hex("#F59E0B").Alpha(0.65))
@@ -85,14 +92,21 @@ var (
 
 	styleFooter = s.Of(
 		s.Width(s.Fill),
-		s.Height(48),
-		s.Padding(0, 12),
-		s.Gap(8),
+		s.Padding(6, 14, 12, 14),
+		s.Gap(10),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
-		s.Background(colorHeaderBg),
-		s.BorderWidth(1, 0, 0, 0),
-		s.BorderColor(s.Palette.Border),
+		s.Background(s.Transparent),
+		s.NoShrink(true),
+	)
+
+	styleGlassDockPill = s.Of(
+		s.Padding(5, 8),
+		s.Gap(3),
+		s.Align(s.Center),
+		s.Radius(20),
+		s.Background(s.Transparent),
+		s.NoShrink(true),
 	)
 
 	styleExportRing = s.Of(
@@ -127,11 +141,14 @@ var (
 	)
 
 	styleDrawerLeftOverlay = s.Of(
-		styleDrawerLeft,
+		s.Width(264),
+		s.NoShrink(true),
 		s.Position(s.Absolute),
-		s.Top(0), s.Bottom(0), s.Left(0),
+		s.Top(8), s.Bottom(72), s.Left(8),
+		s.Radius(14),
+		s.Overflow(s.Clip),
+		s.Background(s.Transparent),
 		s.ZIndex(20),
-		s.Shadow(s.BoxShadow{X: 6, Blur: 24, Color: s.RGBA(0, 0, 0, 0.28)}),
 		s.Enter(s.Opacity(0), s.X(-24)),
 		s.Exit(s.Opacity(0), s.X(-24)),
 		ui.Animate(trDrawer),
@@ -147,11 +164,14 @@ var (
 	)
 
 	styleDrawerRightOverlay = s.Of(
-		styleDrawerRight,
+		s.Width(332),
+		s.NoShrink(true),
 		s.Position(s.Absolute),
-		s.Top(0), s.Bottom(0), s.Right(0),
+		s.Top(8), s.Bottom(72), s.Right(8),
+		s.Radius(14),
+		s.Overflow(s.Clip),
+		s.Background(s.Transparent),
 		s.ZIndex(20),
-		s.Shadow(s.BoxShadow{X: -6, Blur: 24, Color: s.RGBA(0, 0, 0, 0.28)}),
 		s.Enter(s.Opacity(0), s.X(24)),
 		s.Exit(s.Opacity(0), s.X(24)),
 		ui.Animate(trDrawer),
@@ -165,7 +185,7 @@ var (
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
 		s.BorderWidth(0, 0, 1, 0),
-		s.BorderColor(s.Palette.Border),
+		s.BorderColor(colorGlassBorder),
 		s.NoShrink(true),
 	)
 
@@ -237,11 +257,11 @@ var (
 		s.BorderWidth(0),
 		s.FontSize(11),
 		s.FontWeight(s.Medium),
-		s.TextColor(s.RGBA(226, 232, 240, 0.90)),
+		s.TextColor(s.Palette.Text),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14)), s.TextColor(s.RGB(255, 255, 255))),
+		s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
 		s.Pressed(s.Scale(0.96)),
-		s.Checked(s.Background(s.Palette.Accent), s.TextColor(s.RGB(255, 255, 255))),
+		s.Checked(s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText)),
 		ui.Animate(trPress),
 	)
 
@@ -253,6 +273,16 @@ var (
 		s.Background(colorCardBg),
 		s.BorderWidth(1),
 		s.BorderColor(s.Palette.Border),
+	)
+
+	styleGlassCard = s.Of(
+		s.Width(s.Fill),
+		s.Padding(11),
+		s.Gap(8),
+		s.Radius(10),
+		s.Background(colorGlassCardBg),
+		s.BorderWidth(1),
+		s.BorderColor(colorGlassBorder),
 	)
 
 	styleCardCompact = s.Of(
@@ -282,7 +312,7 @@ var (
 		s.Width(s.Fill),
 		s.Padding(8, 10),
 		s.Radius(8),
-		s.Background(colorCardSubBg),
+		s.Background(colorGlassSubBg),
 	)
 
 	styleStage = s.Of(
@@ -300,9 +330,9 @@ var (
 		s.Radius(999),
 		s.FontSize(12),
 		s.FontWeight(s.Medium),
-		s.Background(colorCardBg),
+		s.Background(colorGlassPillBg),
 		s.BorderWidth(1),
-		s.BorderColor(s.Palette.Border),
+		s.BorderColor(colorGlassBorder),
 		s.TextColor(s.Palette.Text),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
@@ -416,9 +446,9 @@ var (
 
 	styleQueueRow = s.Of(
 		s.Width(s.Fill),
-		s.Padding(8, 8),
+		s.Padding(0, 8),
 		s.Gap(8),
-		s.Radius(8),
+		s.Radius(7),
 		s.Align(s.Center),
 		s.TextColor(s.Palette.Text),
 		s.Cursor(s.CursorPointer),
@@ -430,12 +460,10 @@ var (
 
 	styleTaskRow = s.Of(
 		s.Width(s.Fill),
-		s.Padding(5, 7),
-		s.Gap(8),
+		s.Padding(5, 8),
 		s.Radius(7),
 		s.Align(s.Center),
-		s.BorderWidth(0, 0, 1, 0),
-		s.BorderColor(s.Palette.Border),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
 		s.Enter(s.Opacity(0), s.Y(-4)),
 		s.Exit(s.Opacity(0)),
 		ui.Animate(trRow),

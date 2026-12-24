@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -367,30 +368,35 @@ func (a *AppState) renderWorkspace() {
 }
 
 func (a *AppState) renderLeftDrawerShell(overlay bool) {
-	shellStyle := styleDrawerLeft
-	if overlay {
-		shellStyle = styleDrawerLeftOverlay
-	}
+	c := ui.Current()
+	vibrant := c.Vibrancy()
 	pinned := func() bool { return a.QueueDrawerPinned != nil && a.QueueDrawerPinned.Get() }
 
-	ui.Column().Style(shellStyle).Children(func() {
+	shell := ui.Column()
+	if overlay {
+		shell.Style(
+			styleDrawerLeftOverlay,
+			s.When(func() bool { return a.RightDrawerGet() == DrawerCompress }, s.Bottom(8)),
+		).Material(glass.Glass{Style: glass.Regular, Tint: colorGlassDrawerTint})
+	} else {
+		shell.Style(styleDrawerLeft, s.When(vibrant.Get, s.Background(colorDrawerVibrant)))
+	}
+	shell.Children(func() {
 		a.renderDrawerHeader(
 			func() string { return "队列与任务" },
 			pinned,
 			a.ToggleQueueDrawerPinned,
 			a.ToggleQueueDrawer,
 		)
-		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(8, 10)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 			a.renderQueuePanel()
 		})
 	})
 }
 
 func (a *AppState) renderRightDrawerShell(overlay bool) {
-	shellStyle := styleDrawerRight
-	if overlay {
-		shellStyle = styleDrawerRightOverlay
-	}
+	c := ui.Current()
+	vibrant := c.Vibrancy()
 	pinned := func() bool { return a.RightDrawerPinned != nil && a.RightDrawerPinned.Get() }
 	title := func() string {
 		switch a.RightDrawerGet() {
@@ -405,7 +411,16 @@ func (a *AppState) renderRightDrawerShell(overlay bool) {
 		}
 	}
 
-	ui.Column().Style(shellStyle).Children(func() {
+	shell := ui.Column()
+	if overlay {
+		shell.Style(
+			styleDrawerRightOverlay,
+			s.When(func() bool { return a.RightDrawerGet() == DrawerCompress }, s.Bottom(8)),
+		).Material(glass.Glass{Style: glass.Regular, Tint: colorGlassDrawerTint})
+	} else {
+		shell.Style(styleDrawerRight, s.When(vibrant.Get, s.Background(colorDrawerVibrant)))
+	}
+	shell.Children(func() {
 		a.renderDrawerHeader(
 			title,
 			pinned,
@@ -460,14 +475,20 @@ func (a *AppState) renderDrawerHeader(title func() string, pinned func() bool, o
 }
 
 func (a *AppState) renderFooter() {
-	c := ui.Current()
-	vibrant := c.Vibrancy()
 	hasVideo := func() bool { return a.VideoInfo.Get() != nil }
 
-	ui.Row().Style(styleFooter, s.When(vibrant.Get, s.Background(colorHeaderVibrant))).Children(func() {
-		ui.Show(a.ExportRunning, a.renderExportProgress, func() {
-			// Left cluster: playback + time readout + clip edit actions + tool drawer toggles + playback options (all icon-only)
-			ui.Row().Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+	ui.Row().Style(styleFooter).Children(func() {
+		ui.Show(a.ExportRunning, func() {
+			ui.Row().
+				Style(s.Width(s.Fill), s.Padding(6, 12), s.Gap(10), s.Align(s.Center), s.Radius(20), s.Background(s.Transparent)).
+				Material(glass.Glass{Style: glass.Regular}).
+				Children(a.renderExportProgress)
+		}, func() {
+			// Left floating Liquid Glass capsule: playback + time readout + clip edit actions + tool drawer toggles + playback options (icon-only)
+			ui.Row().
+				Style(styleGlassDockPill).
+				Material(glass.Glass{Style: glass.Regular}).
+				Children(func() {
 				// Play / Pause
 				playHovered := ui.NewSignal(false)
 				ui.Button("").
@@ -741,8 +762,11 @@ func (a *AppState) renderFooter() {
 				})
 			})
 
-			// Right cluster: export directory icon + GPU icon + primary export CTA
-			ui.Row().Style(s.Gap(5), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			// Right floating Liquid Glass capsule: export directory icon + GPU icon + primary export CTA
+			ui.Row().
+				Style(styleGlassDockPill, s.Gap(5), s.Padding(5, 6, 5, 8)).
+				Material(glass.Glass{Style: glass.Regular}).
+				Children(func() {
 				outDirHovered := ui.NewSignal(false)
 				ui.Button("").
 					Label("导出位置").
@@ -840,7 +864,7 @@ func (a *AppState) renderFooter() {
 					Label(exportLabel).
 					Tooltip(exportTooltip).
 					Disabled(exportDisabled).
-					Style(stylePrimaryCTA).
+					Style(stylePrimaryCTA, s.Radius(14)).
 					ContextMenu(func(m *ui.Menu) {
 						curMode := a.ExportMode.Peek()
 						for _, opt := range exportModeOptions {

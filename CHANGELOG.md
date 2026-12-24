@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.6.1
+
+![AcayCut 新版液态玻璃界面](https://raw.githubusercontent.com/mcxen/AcayCut/v0.6.1/docs/screenshots/main-edit.png)
+
+![直接画面裁剪与液态玻璃比例胶囊](https://raw.githubusercontent.com/mcxen/AcayCut/v0.6.1/docs/screenshots/crop-mode.png)
+
+![扁平化一体化液态玻璃浮层抽屉](https://raw.githubusercontent.com/mcxen/AcayCut/v0.6.1/docs/screenshots/liquid-glass-drawer.png)
+
+### 简体中文
+
+- 主窗口全面升级通透液态玻璃（Liquid Glass）：启用系统级 `VibrancyGlass`（macOS 26 原生 Liquid Glass / macOS 15 毛玻璃 / Windows 11 Acrylic），视频周围棋盘格留白轻度透出桌面模糊，视频画面本体保持 100% 实心清晰。
+- 底部操作栏与胶片时间轴改为悬浮液态玻璃胶囊设计：左右图标按钮分组、画面裁剪比例悬浮条与导出进度条均采用 GPU 加速实时磨砂玻璃（`plugins/glass`），深浅主题自动适配。
+- 左右浮层抽屉升级为一体化磨砂液态玻璃：内部卡片统一改为半透明磨砂层，消除「玻璃外框套实色方块」割裂感；深浅模式分别调优烟熏/乳白磨砂通透度，且浮层底边自动避让时间轴，打开抽屉时整条时间轴依然完整可操作。
+- 左侧「队列与任务」面板彻底扁平化精简：移除多层卡片嵌套以及「已就绪」、分辨率等冗余信息，视频列表与任务列表平铺呈现，鼠标悬停可查看完整路径与规格。
+
+### English
+
+- Full-window translucent Liquid Glass redesign: switched the main window to `VibrancyGlass` (native Liquid Glass on macOS 26, frosted vibrancy on macOS 15, Acrylic on Windows 11) with a delicate translucent checkerboard margin while keeping video playback 100% opaque and color-accurate.
+- Floating Liquid Glass dock & timeline: converted the icon-only bottom action bar, inset filmstrip timeline, floating crop aspect capsule, and export progress bar into GPU-accelerated Liquid Glass capsules (`plugins/glass`) adapted for both light and dark themes.
+- Unified frosted floating drawers: replaced opaque inner cards with translucent frosted surfaces and tuned smoky dark / milky light glass tints so overlay drawers read cleanly over high-contrast footage; overlay drawers stop neatly above the timeline so scrubbing remains unobstructed.
+- Flattened Queue & Tasks sidebar: removed nested card boxes and noisy per-row "Ready" and resolution labels in favor of a crisp, flat list with full path and dimensions available on hover.
+
 ## 0.6.0
 
 ### 简体中文

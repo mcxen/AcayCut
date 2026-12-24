@@ -5,6 +5,7 @@ import (
 	"math"
 	"sort"
 
+	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -21,9 +22,6 @@ const (
 )
 
 func (a *AppState) renderTimelineCard() {
-	c := ui.Current()
-	vibrant := c.Vibrancy()
-
 	var canvasEl ui.Element
 	cursorSig := ui.NewSignal(s.CursorDefault)
 	hoverTip := ui.NewSignal("")
@@ -85,14 +83,20 @@ func (a *AppState) renderTimelineCard() {
 
 	ui.Box().Style(
 		s.Width(s.Fill),
-		s.Height(60),
+		s.Padding(4, 14, 2, 14),
 		s.NoShrink(true),
-		s.Background(colorHeaderBg),
-		s.When(vibrant.Get, s.Background(colorHeaderVibrant)),
-		s.BorderWidth(1, 0, 0, 0),
-		s.BorderColor(s.Palette.Border),
 	).Children(func() {
-		ui.Box().Ref(&canvasEl).
+		ui.Box().
+			Style(
+				s.Width(s.Fill),
+				s.Height(60),
+				s.Radius(14),
+				s.Overflow(s.Clip),
+				s.Background(s.Transparent),
+			).
+			Material(glass.Glass{Style: glass.Regular, Clarity: 0.25}).
+			Children(func() {
+				ui.Box().Ref(&canvasEl).
 			Tooltip(hoverTip).
 			TooltipFollowsPointer(s.Horizontal).
 			Style(s.Width(s.Fill), s.Height(s.Fill), s.Cursor(cursorSig)).
@@ -645,6 +649,7 @@ func (a *AppState) renderTimelineCard() {
 					p.Text(tl, popX+(popW-tl.Width)/2, popY+59, s.Palette.Text)
 				}
 			})
+		})
 	})
 }
 

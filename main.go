@@ -175,7 +175,7 @@ func main() {
 			TitleBarHeight:  44,
 			AutoHideMenuBar: runtime.GOOS != "darwin",
 			BackgroundColor: "light-dark(#F5F6F8, #14161A)",
-			Vibrancy:        mygo.VibrancyUnderWindow,
+			Vibrancy:        mygo.VibrancyGlass,
 			Content: ui.View(func() {
 				state.View()
 			}),

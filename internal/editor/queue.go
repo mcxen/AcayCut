@@ -6,33 +6,33 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	kduotone "github.com/mcxen/AcayCut/internal/kubaiicon/duotone"
 	kkubai "github.com/mcxen/AcayCut/internal/kubaiicon/kubai"
 	kline "github.com/mcxen/AcayCut/internal/kubaiicon/line"
 )
 
 func (a *AppState) renderQueuePanel() {
-	ui.Column().Style(styleQueuePanel).Children(func() {
-		ui.Column().Style(styleCard, s.Grow(1), s.MinHeight(180), s.Padding(10)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
-				queueHeaderHovered := ui.NewSignal(false)
-				ui.Row().Style(s.Gap(6), s.Align(s.Center)).OnHover(queueHeaderHovered.Set).Children(func() {
-					kubaiDuo(kduotone.VideoLibrary(), 16, s.Palette.Accent, queueHeaderHovered)
-					ui.Text("视频队列").Style(s.FontSize(13), s.FontWeight(s.Semibold))
-					ui.Text(func() string { return fmt.Sprintf("%d", len(a.Assets.Get())) }).Style(styleMutedSmall, styleTabular)
+	ui.Column().Style(styleQueuePanel, s.Gap(0)).Children(func() {
+		// Flat Video Queue section (directly on frosted sidebar, zero nested card)
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(140)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Padding(8, 10, 4, 12), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+					ui.Text("视频").Style(styleSectionTitle)
+					ui.Show(func() bool { return len(a.Assets.Get()) > 0 }, func() {
+						ui.Text(func() string { return fmt.Sprintf("%d", len(a.Assets.Get())) }).Style(styleMutedSmall, styleTabular)
+					})
 				})
 				addHovered := ui.NewSignal(false)
 				ui.Button("").Label("添加视频到队列").Tooltip("添加更多视频到队列").
-					Style(styleIconBtn, s.Width(26), s.Height(26)).
+					Style(styleIconBtn, s.Width(24), s.Height(24)).
 					OnHover(addHovered.Set).
 					OnClick(a.OpenVideoDialog).
-					Children(func() { kubaiLine(kline.Plus(), 14, withLineHovered(addHovered)) })
+					Children(func() { kubaiLine(kline.Plus(), 13, withLineHovered(addHovered)) })
 			})
 
 			ui.Show(func() bool { return len(a.Assets.Get()) == 0 }, func() {
-				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
-					kubaiLayered(kkubai.Film(), 34, kkubai.Soft, false, nil)
-					ui.Text("拖入视频或点击顶部打开").Style(styleMutedSmall)
+				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(8), s.Padding(12)).Children(func() {
+					kubaiLayered(kkubai.Film(), 30, kkubai.Soft, false, nil)
+					ui.Text("拖入视频或点击添加").Style(styleMutedSmall)
 				})
 			}, func() {
 				ui.List(a.Assets, func(asset VideoAsset) int { return asset.ID }, func(asset VideoAsset, row ui.ListRow) {
@@ -49,57 +49,50 @@ func (a *AppState) renderQueuePanel() {
 						})
 					})
 
+					tip := asset.Path
+					if tip == "" {
+						tip = asset.Name
+					}
+					if asset.Info != nil {
+						tip = fmt.Sprintf("%s\n%d×%d", tip, asset.Info.Width, asset.Info.Height)
+					}
+
 					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 						ui.Box().Style(
-							s.Width(3), s.Height(32), s.Radius(999),
-							s.Background(s.Palette.Border),
+							s.Width(3), s.Height(16), s.Radius(999), s.NoShrink(true),
+							s.Background(s.Transparent),
 							s.When(row.Selected, s.Background(s.Palette.Accent)),
 						)
-						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-							ui.Text(asset.Name).Tooltip(asset.Path).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.SingleLine(true))
-							ui.Text(func() string {
-								return assetDisplaySubtitle(asset, a.Assets.Get())
-							}).Tooltip(asset.Path).Style(styleMutedSmall, s.SingleLine(true))
-						})
-						ui.Text(func() string {
-							if asset.Info == nil {
-								return "—"
-							}
-							return fmt.Sprintf("%d×%d", asset.Info.Width, asset.Info.Height)
-						}).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.NoWrap(true), styleTabular)
+						ui.Text(asset.Name).Tooltip(tip).Style(
+							s.Grow(1), s.MinWidth(0),
+							s.FontSize(12), s.FontWeight(s.Medium),
+							s.When(row.Selected, s.FontWeight(s.Semibold)),
+							s.TextColor(s.Palette.Text),
+							s.SingleLine(true),
+						)
 					})
 				}).Select(a.QueueSelectedID).
 					SelectionColor(colorRowActive).
 					SelectionTextColor(s.Palette.Text).
 					RowLabel(func(asset VideoAsset) string { return asset.Name }).
-					RowHeight(54).
+					RowHeight(34).
 					RowStyle(styleQueueRow).
-					Style(s.Grow(1), s.MinHeight(0), s.Gap(3)).
+					Style(s.Grow(1), s.MinHeight(0), s.Padding(2, 6, 6, 6), s.Gap(2)).
 					OnChange(func() { a.ActivateAsset(a.QueueSelectedID.Peek()) })
-			})
-
-			ui.Show(func() bool { return len(a.Assets.Get()) > 1 }, func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(4, 2, 0, 2)).Children(func() {
-					ui.Text(func() string {
-						return fmt.Sprintf("共 %d 个视频", len(a.Assets.Get()))
-					}).Style(styleMutedSmall, styleTabular)
-					ui.Text(func() string {
-						if a.SharedCrop.Get() {
-							return "裁剪比例已同步"
-						}
-						return "裁剪比例独立"
-					}).Style(styleMutedSmall)
-				})
 			})
 		})
 
-		ui.Column().Style(styleCard, s.Height(226), s.NoShrink(true), s.Padding(10)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
-				taskHeaderHovered := ui.NewSignal(false)
-				ui.Row().Style(s.Gap(6), s.Align(s.Center)).OnHover(taskHeaderHovered.Set).Children(func() {
-					kubaiDuo(kduotone.ListChecks(), 16, s.Palette.Accent, taskHeaderHovered)
-					ui.Text("任务列表").Style(s.FontSize(13), s.FontWeight(s.Semibold))
-					ui.Text(func() string { return fmt.Sprintf("%d", len(a.Tasks.Get())) }).Style(styleMutedSmall, styleTabular)
+		// Hairline section separator
+		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colorGlassBorder), s.NoShrink(true))
+
+		// Flat Task section
+		ui.Column().Style(s.Width(s.Fill), s.Height(184), s.NoShrink(true)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Padding(8, 10, 4, 12), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+					ui.Text("任务").Style(styleSectionTitle)
+					ui.Show(func() bool { return len(a.Tasks.Get()) > 0 }, func() {
+						ui.Text(func() string { return fmt.Sprintf("%d", len(a.Tasks.Get())) }).Style(styleMutedSmall, styleTabular)
+					})
 				})
 				clearHovered := ui.NewSignal(false)
 				ui.Button("").Label("清空完成").Tooltip("清空已完成任务").
@@ -111,10 +104,10 @@ func (a *AppState) renderQueuePanel() {
 						}
 						return true
 					}).
-					Style(styleIconBtn, s.Width(26), s.Height(26)).
+					Style(styleIconBtn, s.Width(24), s.Height(24)).
 					OnHover(clearHovered.Set).
 					OnClick(a.ClearCompletedTasks).
-					Children(func() { kubaiLine(kline.Trash(), 13, withLineHovered(clearHovered)) })
+					Children(func() { kubaiLine(kline.Trash(), 12, withLineHovered(clearHovered)) })
 			})
 
 			ui.Show(func() bool { return len(a.Tasks.Get()) == 0 }, func() {
@@ -125,31 +118,28 @@ func (a *AppState) renderQueuePanel() {
 				ui.List(a.Tasks, func(task TaskItem) int { return task.ID }, func(task TaskItem, _ ui.ListRow) {
 					statusStr := taskStatusText(task)
 					badgeStr := taskStatusBadge(task)
-					tip := statusStr
+					tip := task.Title + " · " + statusStr
 					if task.Path != "" {
-						tip = statusStr + "\n" + task.Path
+						tip += "\n" + task.Path
 					}
-					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-							ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(6)).Children(func() {
-								ui.Row().Style(s.Gap(5), s.Align(s.Center), s.MinWidth(0)).Children(func() {
-									ui.Box().Style(
-										s.Width(7), s.Height(7), s.Radius(999), s.NoShrink(true),
-										s.Background(taskStatusColor(task.Status)),
-									)
-									ui.Text(task.Title).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.SingleLine(true))
-								})
-								ui.Text(badgeStr).Style(s.FontSize(10), s.TextColor(taskStatusColor(task.Status)), s.NoWrap(true), styleTabular)
+					ui.Column().Tooltip(tip).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(6)).Children(func() {
+							ui.Row().Style(s.Gap(6), s.Align(s.Center), s.MinWidth(0), s.Grow(1)).Children(func() {
+								ui.Box().Style(
+									s.Width(6), s.Height(6), s.Radius(999), s.NoShrink(true),
+									s.Background(taskStatusColor(task.Status)),
+								)
+								ui.Text(task.Title).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.SingleLine(true))
 							})
-							ui.Text(statusStr).Tooltip(tip).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), styleTabular)
-							if task.Status == TaskRunning && task.Progress > 0 {
-								ui.ProgressBar(task.Progress).Label(task.Title+"进度").Style(s.Width(s.Fill), s.Height(3), s.Radius(2))
-							}
+							ui.Text(badgeStr).Style(s.FontSize(10.5), s.TextColor(taskStatusColor(task.Status)), s.NoWrap(true), styleTabular)
 						})
+						if task.Status == TaskRunning && task.Progress > 0 {
+							ui.ProgressBar(task.Progress).Label(task.Title+"进度").Style(s.Width(s.Fill), s.Height(2.5), s.Radius(2))
+						}
 					})
-				}).RowHeight(50).
+				}).RowHeight(36).
 					RowStyle(styleTaskRow).
-					Style(s.Grow(1), s.MinHeight(0))
+					Style(s.Grow(1), s.MinHeight(0), s.Padding(2, 6, 6, 6), s.Gap(2))
 			})
 		})
 	})
