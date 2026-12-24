@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.0
+
+### 简体中文
+
+- 全新视频优先界面：移除顶部模式 Tab，改为 `44px` 极简标题栏、全画布棋盘格舞台、紧凑黄色边界胶片时间轴与单行纯图标底部操作栏（播放控制、新增片段、在此分割、设为起点/终点、裁剪、压缩、瘦身、片段与参数、循环、静音、导出目录、GPU 开关与主导出按钮；右键主导出按钮或在右侧「片段与参数」抽屉可切换快速复制/精确导出）。
+- 画面内直接裁剪：直接在主视频舞台拖拽圆点选区手柄，底部浮现自适应比例胶囊条（自由 / 原比例 / 16:9 / 4:3 / 1:1 / 9:16、去黑边、重置与多视频同步比例），旋转与水平镜像下选区坐标精准对齐；关闭交互手柄后仍保留只读裁剪框与输出尺寸角标。
+- 左右抽屉支持「浮层侧拉 / 固定停靠」切换并持久化记住偏好：未固定时悬浮覆盖，固定停靠时中间视频窗口自动退让，不遮挡画面。
+- 片段设定徽章与播放优化：时间轴片段块与片段列表新增旋转、裁剪尺寸、倍速、镜像与淡入淡出状态徽章及悬停详情提示；支持从当前播放头位置播放；修复短视频时间轴标尺重复刻度；统一智能瘦身预览棋盘格留白与底部上下文状态。
+- 修复 macOS 应用图标圆角矩形提取与规范边距，解决 Dock 图标呈正方形的问题。
+
+### English
+
+- Redesigned video-first workspace: removed top mode tabs in favor of a slim `44px` title bar, full-bleed checkerboard video canvas, compact yellow-trimmed filmstrip timeline, and a single-row icon-only bottom action bar (playback, add segment, split, set start/end, crop, compress, slim, segment/export inspector, loop, mute, output folder, GPU toggle, and primary export CTA with right-click quick export options).
+- Direct on-canvas cropping: drag circular crop handles directly on the main video stage with a responsive floating aspect-ratio capsule (Free / Original / 16:9 / 4:3 / 1:1 / 9:16, auto black-bar detection, reset, and multi-video sync), accurate rotated/mirrored crop geometry, and readonly crop/size overlays when handles are hidden.
+- Pinnable left and right drawers with persisted preferences: toggle between floating overlay and docked mode, automatically yielding canvas width when pinned so the video is never obscured.
+- Segment setting badges and playback improvements: added rotation, crop dimension, speed, mirror, and fade badges plus full hover tooltips on both timeline blocks and segment lists; added play-from-playhead support; fixed duplicate sub-second timeline ruler labels; unified smart-slimming preview styling and context-aware footer status.
+- Fixed the macOS app icon rounded-rectangle extraction and HIG padding so the Dock icon no longer appears square.
+
 ## 0.4.6
 
 ### 简体中文
