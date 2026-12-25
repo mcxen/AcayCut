@@ -80,17 +80,22 @@ func Resolve(name string) (string, error) {
 	return "", fmt.Errorf("找不到 %s。请重新安装 AcayCut，或将 FFmpeg 放入应用的 tools 文件夹。", executable)
 }
 
-func UniquePath(folder, name string) string {
-	candidate := filepath.Join(folder, name)
-	if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
-		return candidate
-	}
+// UniquePath finds an unused output name. Only a real collision warrants
+// trying a suffix; permission and other filesystem errors must reach the UI.
+func UniquePath(folder, name string) (string, error) {
 	ext := filepath.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
-	for suffix := 2; ; suffix++ {
-		candidate = filepath.Join(folder, fmt.Sprintf("%s_%d%s", stem, suffix, ext))
-		if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
-			return candidate
+	for suffix := 1; ; suffix++ {
+		candidate := filepath.Join(folder, name)
+		if suffix > 1 {
+			candidate = filepath.Join(folder, fmt.Sprintf("%s_%d%s", stem, suffix, ext))
+		}
+		_, err := os.Lstat(candidate)
+		if errors.Is(err, os.ErrNotExist) {
+			return candidate, nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("无法访问导出位置，请选择其他可写文件夹：%w", err)
 		}
 	}
 }

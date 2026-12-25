@@ -3078,9 +3078,10 @@ func (a *AppState) beginExport(taskTitle, liveTitle, outDir string) context.Cont
 // commitPartialFile atomically moves a temporary export file to its final destination,
 // re-checking for filename collisions right before renaming so existing files are never overwritten.
 func commitPartialFile(partialPath, preferredDest string) (string, error) {
-	finalPath := preferredDest
-	if _, err := os.Stat(finalPath); !errors.Is(err, os.ErrNotExist) {
-		finalPath = media.UniquePath(filepath.Dir(preferredDest), filepath.Base(preferredDest))
+	finalPath, err := media.UniquePath(filepath.Dir(preferredDest), filepath.Base(preferredDest))
+	if err != nil {
+		_ = os.Remove(partialPath)
+		return "", err
 	}
 	if err := os.Rename(partialPath, finalPath); err != nil {
 		_ = os.Remove(partialPath)
@@ -3256,7 +3257,13 @@ func (a *AppState) ExportSegments() {
 		outPaths := make([]string, total)
 
 		if mergeOut {
-			mergedOutPath = media.UniquePath(outDir, fmt.Sprintf("%s_merged.%s", stem, format))
+			var pathErr error
+			mergedOutPath, pathErr = media.UniquePath(outDir, fmt.Sprintf("%s_merged.%s", stem, format))
+			if pathErr != nil {
+				a.markExportTask(TaskFailed, pathErr.Error())
+				a.post(func() { a.StatusText.Set(pathErr.Error()) })
+				return
+			}
 			if total == 1 {
 				outPaths[0] = mergedOutPath
 			} else {
@@ -3273,25 +3280,17 @@ func (a *AppState) ExportSegments() {
 				}
 			}
 		} else {
-			used := make(map[string]bool, total)
+			// Each base name ends with its distinct numeric segment index.
+			// Collision suffixes only extend that index, so segments cannot alias.
 			for i := range segsCopy {
 				baseName := fmt.Sprintf("%s_%03d.%s", stem, i+1, format)
-				cand := media.UniquePath(outDir, baseName)
-				if used[cand] {
-					ext := filepath.Ext(baseName)
-					sStem := strings.TrimSuffix(baseName, ext)
-					for n := 2; ; n++ {
-						try := filepath.Join(outDir, fmt.Sprintf("%s_%d%s", sStem, n, ext))
-						if !used[try] {
-							if _, err := os.Stat(try); errors.Is(err, os.ErrNotExist) {
-								cand = try
-								break
-							}
-						}
-					}
+				candidate, err := media.UniquePath(outDir, baseName)
+				if err != nil {
+					a.markExportTask(TaskFailed, err.Error())
+					a.post(func() { a.StatusText.Set(err.Error()) })
+					return
 				}
-				used[cand] = true
-				outPaths[i] = cand
+				outPaths[i] = candidate
 			}
 		}
 
@@ -4158,7 +4157,12 @@ func (a *AppState) RunCompression() {
 			ext = settings.Format
 		}
 		stem := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-		outPath := media.UniquePath(outDir, stem+"_compressed."+ext)
+		outPath, pathErr := media.UniquePath(outDir, stem+"_compressed."+ext)
+		if pathErr != nil {
+			a.markExportTask(TaskFailed, pathErr.Error())
+			a.post(func() { a.CompStatus.Set(pathErr.Error()); a.StatusText.Set(pathErr.Error()) })
+			return
+		}
 		a.post(func() { a.exportTarget.Set(outPath) })
 
 		runAttempt := func(opts media.ExportOptions) (string, int64, error) {
@@ -4784,7 +4788,10 @@ func (a *AppState) exportFullVideo(ctx context.Context, input, outDir, suffix st
 		ext = opts.Format
 	}
 	stem := strings.TrimSuffix(filepath.Base(input), filepath.Ext(input))
-	outPath := media.UniquePath(outDir, stem+suffix+"."+ext)
+	outPath, err := media.UniquePath(outDir, stem+suffix+"."+ext)
+	if err != nil {
+		return "", 0, err
+	}
 	a.post(func() { a.exportTarget.Set(outPath) })
 	partialPath := filepath.Join(outDir, fmt.Sprintf(".acaycut-%d.%s", time.Now().UnixNano(), ext))
 
