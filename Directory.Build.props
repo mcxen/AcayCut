@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <AcayCutVersion>0.6.1</AcayCutVersion>
+    <AcayCutVersion>0.6.2</AcayCutVersion>
     <Version>$(AcayCutVersion)</Version>
     <AssemblyVersion>$(AcayCutVersion).0</AssemblyVersion>
     <FileVersion>$(AcayCutVersion).0</FileVersion>

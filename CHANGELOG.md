@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.2
+
+### 简体中文
+
+- 修复 MOV 剪辑导出时不必要的音频转码导致快速复制与精确复制失败的问题，保留兼容的 QuickTime PCM、AAC 和辅助音轨。
+- 修复输出目录不可用时可能一直卡在准备阶段的问题。剪辑、合并、压缩和智能瘦身均能及时提示更换可写目录，既有文件仍不会被覆盖。
+
+### English
+
+- Fixed MOV export failures in both fast and precise editing modes caused by unnecessary audio transcoding; preserve compatible QuickTime PCM, AAC, and auxiliary audio tracks.
+- Fixed exports hanging during preparation when the output directory is unavailable. Editing, merging, compression and smart slimming now report the error promptly and let users choose a writable directory, without overwriting existing files.
+
 ## 0.6.1
 
 ![AcayCut 新版液态玻璃界面](https://raw.githubusercontent.com/mcxen/AcayCut/v0.6.1/docs/screenshots/main-edit.png)
