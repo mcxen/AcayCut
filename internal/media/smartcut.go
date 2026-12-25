@@ -383,6 +383,10 @@ func CanSmartCut(info VideoInfo, seg ClipSegment, opts ExportOptions) bool {
 	if opts.PreserveSubtitles && opts.Format != "mkv" && len(info.TextSubtitleStreams()) > 0 {
 		return false
 	}
+	// The body is packet-copied; a transcoded head could have another audio codec.
+	if opts.IncludeAudio && info.HasAudio && !info.CanCopyAudio(opts.Format) {
+		return false
+	}
 	if seg.End-seg.Start < 2.0 {
 		return false
 	}
@@ -421,7 +425,10 @@ func buildLosslessCopyArgs(format string, opts ExportOptions, overrideDisplayRot
 	args = append(args, subMapArgs...)
 	args = append(args, "-c:v", "copy")
 	if opts.IncludeAudio {
-		if opts.Info.HasAudio && opts.Info.AudioCodec != "" && !opts.Info.CanCopyAudio(format) {
+		if len(opts.Info.AudioStreams) > 1 && !opts.Info.CanCopyAudio(format) {
+			// Convert only incompatible tracks, not a second, copyable spatial track.
+			args = append(args, buildAudioExportArgs(opts.Info, format, ExportOptions{CopyAudio: true}, nil)...)
+		} else if opts.Info.HasAudio && opts.Info.AudioCodec != "" && !opts.Info.CanCopyAudio(format) {
 			args = append(args, "-c:a", "aac", "-b:a", "128k")
 		} else {
 			args = append(args, "-c:a", "copy")

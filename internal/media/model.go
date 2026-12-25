@@ -214,6 +214,14 @@ func CanCopyAudioCodec(codec, format string) bool {
 		return true
 	}
 	switch c {
+	case "apple_apac":
+		// Apple's spatial audio can be remuxed even without an APAC decoder.
+		return strings.EqualFold(format, "mov") || strings.EqualFold(format, "mp4")
+	case "pcm_s8", "pcm_u8", "pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be",
+		"pcm_s32le", "pcm_s32be", "pcm_f32le", "pcm_f32be", "pcm_f64le", "pcm_f64be",
+		"pcm_alaw", "pcm_mulaw":
+		// Preserve QuickTime PCM instead of forcing its layout through AAC.
+		return strings.EqualFold(format, "mov")
 	case "aac", "mp3", "ac3", "eac3", "alac":
 		return true
 	default:
